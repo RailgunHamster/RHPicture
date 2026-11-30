@@ -1,5 +1,10 @@
+use crate::capture::RectI;
 use crate::config::{AppConfig, PinDoubleClickAction};
 use crate::image_ops::{BgraImage, clipboard};
+use crate::pin_store::{
+    self, PersistedPinRecord, PinStoreManifest, PinStoreWorker, clamp_position_to_monitors,
+    image_filename,
+};
 use crate::popup_menu::{MenuEntry, MenuIcon, show_popup_menu};
 use crate::util::{
     DibSurface, OwnedFont, create_ui_font, current_hinstance, disable_ime, resolve_vk,
@@ -13,31 +18,34 @@ use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, Stroke, Transform};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BeginPaint, BitBlt, DIB_RGB_COLORS, DT_CENTER,
-    DT_NOCLIP, DT_SINGLELINE, DT_VCENTER, DrawTextW, EndPaint, HALFTONE, InvalidateRect,
-    PAINTSTRUCT, SRCCOPY, SelectObject, SetBkMode, SetBrushOrgEx, SetStretchBltMode,
-    SetTextColor, StretchDIBits, TRANSPARENT,
-};
-use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, ReleaseCapture, SetCapture, SetFocus, TME_LEAVE, TRACKMOUSEEVENT,
-    TrackMouseEvent, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_MENU, VK_OEM_MINUS, VK_OEM_PLUS,
-    VK_RIGHT, VK_SHIFT, VK_UP,
+    DT_NOCLIP, DT_SINGLELINE, DT_VCENTER, DrawTextW, EndPaint, EnumDisplayMonitors,
+    GetMonitorInfoW, HALFTONE, HDC, HMONITOR, InvalidateRect, MONITORINFO, PAINTSTRUCT, SRCCOPY,
+    SelectObject, SetBkMode, SetBrushOrgEx, SetStretchBltMode, SetTextColor, StretchDIBits,
+    TRANSPARENT,
 };
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, ReleaseCapture, SetCapture, SetFocus, TME_LEAVE, TRACKMOUSEEVENT,
+    TrackMouseEvent, VK_CONTROL, VK_DELETE, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_MENU, VK_OEM_MINUS,
+    VK_OEM_PLUS, VK_RIGHT, VK_SHIFT, VK_UP,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     CS_DBLCLKS, CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos, GetWindowLongW,
     GetWindowRect, GWL_EXSTYLE, HTCAPTION, HWND_TOPMOST, IDC_SIZEALL, KillTimer, LWA_ALPHA,
     LoadCursorW, RegisterClassExW, SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED,
     SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SendMessageW, SetForegroundWindow,
     SetLayeredWindowAttributes, SetTimer, SetWindowLongW, SetWindowPos, ShowWindow, WINDOWPOS,
-    WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_NCLBUTTONDOWN, WM_PAINT, WM_RBUTTONUP, WM_TIMER,
-    WM_WINDOWPOSCHANGED, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_EX_TRANSPARENT, WS_POPUP, WS_VISIBLE,
+    WM_DESTROY, WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_NCLBUTTONDOWN, WM_PAINT,
+    WM_RBUTTONUP, WM_TIMER, WM_WINDOWPOSCHANGED, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP, WS_VISIBLE,
 };
-use windows::core::PCWSTR;
+use windows::core::{BOOL, PCWSTR};
 
 const PIN_CLASS: &str = "RHPicturePinClass";
 const TIMER_HUD: usize = 1;
+const TIMER_PERSIST: usize = 2;
+const PERSIST_DEBOUNCE_MS: u32 = 300;
 
 const MENU_COPY: u32 = 101;
 const MENU_SAVE: u32 = 102;
@@ -133,6 +141,7 @@ struct PinWindow {
     opacity: u8,
     hidden: bool,
     click_through: bool,
+    manual_delete: bool,
     hovered: bool,
     tracking_leave: bool,
     dragging: bool,
@@ -147,6 +156,9 @@ struct PinManager {
     next_id: u64,
     pins: HashMap<isize, PinWindow>,
     config: AppConfig,
+    store: Option<PinStoreWorker>,
+    shutting_down: bool,
+    bulk_deleting: bool,
 }
 
 impl Default for PinManager {
@@ -155,8 +167,97 @@ impl Default for PinManager {
             next_id: 1,
             pins: HashMap::new(),
             config: AppConfig::default(),
+            store: None,
+            shutting_down: false,
+            bulk_deleting: false,
         }
     }
+}
+
+impl PinManager {
+    fn ensure_store(&mut self) -> &PinStoreWorker {
+        self.store
+            .get_or_insert_with(|| PinStoreWorker::start(pin_store::default_pins_dir()))
+    }
+
+    fn build_manifest(&self) -> PinStoreManifest {
+        let mut pins: Vec<PersistedPinRecord> = self
+            .pins
+            .values()
+            .map(|p| {
+                let (width, height) = p.storage.dimensions();
+                PersistedPinRecord {
+                    id: p.id,
+                    image_file: image_filename(p.id),
+                    width,
+                    height,
+                    x: p.x,
+                    y: p.y,
+                    scale: p.scale,
+                    opacity: p.opacity,
+                    hidden: p.hidden,
+                    click_through: p.click_through,
+                }
+            })
+            .collect();
+        pins.sort_by_key(|p| p.id);
+        PinStoreManifest {
+            schema_version: 1,
+            next_id: self.next_id,
+            pins,
+        }
+    }
+
+    fn persist_manifest_now(&mut self) {
+        if self.shutting_down || self.bulk_deleting {
+            return;
+        }
+        let manifest = self.build_manifest();
+        self.ensure_store().write_manifest(manifest);
+    }
+}
+
+fn schedule_persist_timer(hwnd: HWND) {
+    unsafe {
+        let _ = SetTimer(Some(hwnd), TIMER_PERSIST, PERSIST_DEBOUNCE_MS, None);
+    }
+}
+
+fn persist_manifest_now() {
+    MANAGER.with(|m| {
+        m.borrow_mut().persist_manifest_now();
+    });
+}
+
+fn enumerate_screen_monitors() -> Vec<RectI> {
+    unsafe extern "system" fn enum_proc(
+        hmon: HMONITOR,
+        _hdc: HDC,
+        _rect: *mut RECT,
+        data: LPARAM,
+    ) -> BOOL {
+        let list = unsafe { &mut *(data.0 as *mut Vec<RectI>) };
+        let mut mi = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if unsafe { GetMonitorInfoW(hmon, &mut mi) }.as_bool() {
+            let r = mi.rcMonitor;
+            list.push(RectI::new(r.left, r.top, r.right, r.bottom));
+        }
+        BOOL(1)
+    }
+
+    let mut monitors = Vec::new();
+    unsafe {
+        let _ = EnumDisplayMonitors(
+            None,
+            None,
+            Some(enum_proc),
+            LPARAM(&mut monitors as *mut Vec<RectI> as isize),
+        );
+    }
+    monitors
 }
 
 thread_local! {
@@ -194,31 +295,43 @@ pub fn sync_config(cfg: &AppConfig) {
     }
 }
 
-pub fn create_pin(image: BgraImage, screen_x: i32, screen_y: i32) -> Result<u64, String> {
+fn spawn_pin_window(
+    id: u64,
+    storage: PinStorage,
+    screen_x: i32,
+    screen_y: i32,
+    scale: f64,
+    opacity: u8,
+    hidden: bool,
+    click_through: bool,
+    activate: bool,
+) -> Result<HWND, String> {
     ensure_class_registered();
 
-    let w = image.width.max(1) as i32;
-    let h = image.height.max(1) as i32;
-    let id = MANAGER.with(|m| {
-        let mut mgr = m.borrow_mut();
-        let id = mgr.next_id;
-        mgr.next_id += 1;
-        id
-    });
+    let (orig_w, orig_h) = storage.dimensions();
+    let scale = if scale.is_finite() && scale > 0.0 {
+        scale.clamp(0.10, 8.0)
+    } else {
+        1.0
+    };
+    let opacity = opacity.clamp(38, 255);
+    let dw = ((orig_w.max(1) as f64) * scale).round().max(24.0) as i32;
+    let dh = ((orig_h.max(1) as f64) * scale).round().max(24.0) as i32;
 
     let class_w = to_wide(PIN_CLASS);
     let title_w = to_wide(&format!("RHPicture 贴图 #{id}"));
+    let style = if hidden { WS_POPUP } else { WS_POPUP | WS_VISIBLE };
     // Do NOT attach WS_EX_LAYERED by default at 100% opacity so DWM composites natively at full speed!
     let hwnd = unsafe {
         CreateWindowExW(
             WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
             PCWSTR(class_w.as_ptr()),
             PCWSTR(title_w.as_ptr()),
-            WS_POPUP | WS_VISIBLE,
+            style,
             screen_x,
             screen_y,
-            w,
-            h,
+            dw,
+            dh,
             None,
             None,
             Some(current_hinstance()),
@@ -233,14 +346,15 @@ pub fn create_pin(image: BgraImage, screen_x: i32, screen_y: i32) -> Result<u64,
     let pin = PinWindow {
         id,
         hwnd,
-        storage: PinStorage::Raw(image),
+        storage,
         image_gen: 1,
         x: screen_x,
         y: screen_y,
-        scale: 1.0,
-        opacity: 255,
-        hidden: false,
-        click_through: false,
+        scale,
+        opacity,
+        hidden,
+        click_through,
+        manual_delete: false,
         hovered: false,
         tracking_leave: false,
         dragging: false,
@@ -255,22 +369,137 @@ pub fn create_pin(image: BgraImage, screen_x: i32, screen_y: i32) -> Result<u64,
         m.borrow_mut().pins.insert(hwnd.0 as isize, pin);
     });
 
-    unsafe {
-        let _ = SetWindowPos(
-            hwnd,
-            Some(HWND_TOPMOST),
-            screen_x,
-            screen_y,
-            w,
-            h,
-            Default::default(),
-        );
-        let _ = ShowWindow(hwnd, SW_SHOW);
-        let _ = SetForegroundWindow(hwnd);
-        let _ = SetFocus(Some(hwnd));
-        let _ = InvalidateRect(Some(hwnd), None, false);
+    if opacity < 255 || click_through {
+        sync_window_exstyle(hwnd, opacity, click_through);
     }
+
+    if !hidden {
+        unsafe {
+            let flags = if activate {
+                Default::default()
+            } else {
+                SWP_NOACTIVATE
+            };
+            let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), screen_x, screen_y, dw, dh, flags);
+            let _ = ShowWindow(hwnd, if activate { SW_SHOW } else { SW_SHOWNOACTIVATE });
+            if activate {
+                let _ = SetForegroundWindow(hwnd);
+                let _ = SetFocus(Some(hwnd));
+            }
+            let _ = InvalidateRect(Some(hwnd), None, false);
+        }
+    }
+    Ok(hwnd)
+}
+
+pub fn create_pin(image: BgraImage, screen_x: i32, screen_y: i32) -> Result<u64, String> {
+    let id = MANAGER.with(|m| {
+        let mut mgr = m.borrow_mut();
+        let id = mgr.next_id;
+        mgr.next_id = mgr.next_id.saturating_add(1);
+        id
+    });
+
+    let image_for_disk = image.clone();
+    spawn_pin_window(
+        id,
+        PinStorage::Raw(image),
+        screen_x,
+        screen_y,
+        1.0,
+        255,
+        false,
+        false,
+        true,
+    )?;
+
+    MANAGER.with(|m| {
+        let mut mgr = m.borrow_mut();
+        let manifest = mgr.build_manifest();
+        let store = mgr.ensure_store();
+        store.write_image(image_filename(id), image_for_disk);
+        store.write_manifest(manifest);
+    });
     Ok(id)
+}
+
+/// Restores permanently saved pins from `%APPDATA%\RHPicture\pins` on startup.
+/// Preserves exact coordinates, scale, opacity, hidden state, and click-through state,
+/// keeping hidden pins compressed in RAM and rescuing pins from disconnected monitors.
+pub fn restore_persisted_pins() -> usize {
+    let dir = pin_store::default_pins_dir();
+    let manifest = pin_store::load_manifest(&dir);
+    pin_store::cleanup_orphans(&dir, &manifest);
+
+    MANAGER.with(|m| {
+        let mut mgr = m.borrow_mut();
+        mgr.shutting_down = false;
+        mgr.bulk_deleting = false;
+        mgr.next_id = mgr.next_id.max(manifest.next_id).max(1);
+        let _ = mgr.ensure_store();
+    });
+
+    if manifest.pins.is_empty() {
+        return 0;
+    }
+
+    let monitors = enumerate_screen_monitors();
+    let mut restored = 0usize;
+    let mut manifest_changed = false;
+
+    for rec in &manifest.pins {
+        let Some(png_bytes) = pin_store::read_pin_image_bytes(&dir, &rec.image_file) else {
+            manifest_changed = true;
+            continue;
+        };
+        let Ok(img) = BgraImage::from_encoded_bytes(&png_bytes) else {
+            manifest_changed = true;
+            continue;
+        };
+        let (w, h) = (img.width, img.height);
+        let storage = if rec.hidden && img.data.len() > 128 * 1024 {
+            PinStorage::Compressed {
+                width: w,
+                height: h,
+                png: png_bytes,
+            }
+        } else {
+            PinStorage::Raw(img)
+        };
+
+        let dw = ((w.max(1) as f64) * rec.scale).round().max(24.0) as i32;
+        let dh = ((h.max(1) as f64) * rec.scale).round().max(24.0) as i32;
+        let (rx, ry) = clamp_position_to_monitors(rec.x, rec.y, dw, dh, &monitors);
+        if rx != rec.x || ry != rec.y || w != rec.width || h != rec.height {
+            manifest_changed = true;
+        }
+
+        if spawn_pin_window(
+            rec.id,
+            storage,
+            rx,
+            ry,
+            rec.scale,
+            rec.opacity,
+            rec.hidden,
+            rec.click_through,
+            false,
+        )
+        .is_ok()
+        {
+            restored += 1;
+        } else {
+            manifest_changed = true;
+        }
+    }
+
+    if manifest_changed {
+        persist_manifest_now();
+    }
+    if restored > 0 {
+        trim_working_set();
+    }
+    restored
 }
 
 pub fn pin_counts() -> (usize, usize) {
@@ -315,6 +544,9 @@ pub fn hide_all_pins() {
                 list.push(pin.hwnd);
             }
         }
+        if !list.is_empty() {
+            mgr.persist_manifest_now();
+        }
         list
     });
     for hwnd in hwnds {
@@ -335,6 +567,9 @@ pub fn show_all_pins() {
                 let _ = pin.storage.ensure_raw();
                 list.push(pin.hwnd);
             }
+        }
+        if !list.is_empty() {
+            mgr.persist_manifest_now();
         }
         list
     });
@@ -358,10 +593,17 @@ pub fn toggle_all_pins() {
 pub fn show_pin_by_id(id: u64) {
     let hwnd = MANAGER.with(|m| {
         let mut mgr = m.borrow_mut();
-        let pin = mgr.pins.values_mut().find(|p| p.id == id)?;
+        let Some(pin) = mgr.pins.values_mut().find(|p| p.id == id) else {
+            return None;
+        };
+        let changed = pin.hidden;
         pin.hidden = false;
         let _ = pin.storage.ensure_raw();
-        Some(pin.hwnd)
+        let hwnd = pin.hwnd;
+        if changed {
+            mgr.persist_manifest_now();
+        }
+        Some(hwnd)
     });
     if let Some(hwnd) = hwnd {
         unsafe {
@@ -384,6 +626,9 @@ pub fn disable_all_click_through() {
                 list.push(pin.hwnd);
             }
         }
+        if !list.is_empty() {
+            mgr.persist_manifest_now();
+        }
         list
     });
     for hwnd in hwnds {
@@ -391,14 +636,59 @@ pub fn disable_all_click_through() {
     }
 }
 
+/// Manually deletes all pins both from screen and from permanent disk storage.
 pub fn close_all_pins() {
-    let hwnds: Vec<HWND> = MANAGER.with(|m| m.borrow().pins.values().map(|p| p.hwnd).collect());
+    let hwnds: Vec<HWND> = MANAGER.with(|m| {
+        let mut mgr = m.borrow_mut();
+        mgr.bulk_deleting = true;
+        mgr.pins.values().map(|p| p.hwnd).collect()
+    });
     for hwnd in hwnds {
         unsafe {
             let _ = DestroyWindow(hwnd);
         }
     }
+    MANAGER.with(|m| {
+        let mut mgr = m.borrow_mut();
+        mgr.bulk_deleting = false;
+        let empty = mgr.build_manifest();
+        mgr.ensure_store().delete_all(empty);
+    });
     trim_working_set();
+}
+
+/// Flushes all pending pin state & images to disk and destroys pin HWNDs WITHOUT deleting
+/// persisted pin records. Used on app exit, update restart, and Windows shutdown/reboot.
+pub fn flush_and_detach_for_shutdown() {
+    let hwnds: Vec<HWND> = MANAGER.with(|m| {
+        let mut mgr = m.borrow_mut();
+        if !mgr.shutting_down {
+            let manifest = mgr.build_manifest();
+            if mgr.store.is_some() || !manifest.pins.is_empty() {
+                let store = mgr.ensure_store();
+                store.write_manifest(manifest);
+                store.flush();
+            }
+            mgr.shutting_down = true;
+        }
+        mgr.pins.values().map(|p| p.hwnd).collect()
+    });
+    for hwnd in hwnds {
+        unsafe {
+            let _ = DestroyWindow(hwnd);
+        }
+    }
+}
+
+fn delete_pin_window(hwnd: HWND) {
+    MANAGER.with(|m| {
+        if let Some(p) = m.borrow_mut().pins.get_mut(&(hwnd.0 as isize)) {
+            p.manual_delete = true;
+        }
+    });
+    unsafe {
+        let _ = DestroyWindow(hwnd);
+    }
 }
 
 fn sync_window_exstyle(hwnd: HWND, opacity: u8, click_through: bool) {
@@ -920,8 +1210,8 @@ fn show_context_menu(hwnd: HWND) {
         MenuEntry::Action {
             id: MENU_CLOSE,
             icon: MenuIcon::Close,
-            label: "关闭此贴图".into(),
-            shortcut: "Esc".into(),
+            label: "删除此贴图".into(),
+            shortcut: "Esc / Del".into(),
             enabled: true,
             checked: false,
             danger: true,
@@ -929,7 +1219,7 @@ fn show_context_menu(hwnd: HWND) {
         MenuEntry::Action {
             id: MENU_CLOSE_ALL,
             icon: MenuIcon::Close,
-            label: "关闭全部贴图".into(),
+            label: "删除全部贴图".into(),
             shortcut: String::new(),
             enabled: true,
             checked: false,
@@ -958,9 +1248,13 @@ fn show_context_menu(hwnd: HWND) {
         MENU_CLICK_THROUGH => {
             let next = MANAGER.with(|m| {
                 let mut mgr = m.borrow_mut();
-                let pin = mgr.pins.get_mut(&(hwnd.0 as isize))?;
-                pin.click_through = !pin.click_through;
-                Some(pin.click_through)
+                let enabled = {
+                    let pin = mgr.pins.get_mut(&(hwnd.0 as isize))?;
+                    pin.click_through = !pin.click_through;
+                    pin.click_through
+                };
+                mgr.persist_manifest_now();
+                Some(enabled)
             });
             if let Some(enabled) = next {
                 apply_click_through_style(hwnd, enabled);
@@ -968,9 +1262,7 @@ fn show_context_menu(hwnd: HWND) {
         }
         MENU_HIDE => hide_pin_window(hwnd),
         MENU_HIDE_ALL => hide_all_pins(),
-        MENU_CLOSE => unsafe {
-            let _ = DestroyWindow(hwnd);
-        },
+        MENU_CLOSE => delete_pin_window(hwnd),
         MENU_CLOSE_ALL => close_all_pins(),
         _ => {}
     }
@@ -978,8 +1270,10 @@ fn show_context_menu(hwnd: HWND) {
 
 fn hide_pin_window(hwnd: HWND) {
     let found = MANAGER.with(|m| {
-        if let Some(p) = m.borrow_mut().pins.get_mut(&(hwnd.0 as isize)) {
+        let mut mgr = m.borrow_mut();
+        if let Some(p) = mgr.pins.get_mut(&(hwnd.0 as isize)) {
             p.mark_hidden();
+            mgr.persist_manifest_now();
             true
         } else {
             false
@@ -1002,10 +1296,15 @@ fn apply_pin_pos(hwnd: HWND, x: i32, y: i32, w: i32, h: i32) {
 
 fn reset_pin_view(hwnd: HWND) {
     let geom = MANAGER.with(|m| {
-        m.borrow_mut()
+        let mut mgr = m.borrow_mut();
+        let res = mgr
             .pins
             .get_mut(&(hwnd.0 as isize))
-            .map(|p| (p.reset_view(), p.click_through))
+            .map(|p| (p.reset_view(), p.click_through));
+        if res.is_some() {
+            mgr.persist_manifest_now();
+        }
+        res
     });
     if let Some(((x, y, w, h), ct)) = geom {
         sync_window_exstyle(hwnd, 255, ct);
@@ -1015,10 +1314,22 @@ fn reset_pin_view(hwnd: HWND) {
 
 fn rotate_pin_90(hwnd: HWND) {
     let geom = MANAGER.with(|m| {
-        m.borrow_mut()
-            .pins
-            .get_mut(&(hwnd.0 as isize))
-            .and_then(|p| p.rotate_90())
+        let mut mgr = m.borrow_mut();
+        let rotated_info = {
+            let pin = mgr.pins.get_mut(&(hwnd.0 as isize))?;
+            let rect = pin.rotate_90()?;
+            let img_clone = pin.storage.ensure_raw().cloned()?;
+            Some((pin.id, rect, img_clone))
+        };
+        if let Some((id, rect, img_clone)) = rotated_info {
+            let manifest = mgr.build_manifest();
+            let store = mgr.ensure_store();
+            store.write_image(image_filename(id), img_clone);
+            store.write_manifest(manifest);
+            Some(rect)
+        } else {
+            None
+        }
     });
     if let Some((x, y, w, h)) = geom {
         apply_pin_pos(hwnd, x, y, w, h);
@@ -1034,6 +1345,7 @@ fn zoom_pin_by(hwnd: HWND, factor: f64, anchor: Option<(i32, i32)>) {
     });
     if let Some((x, y, w, h)) = geom {
         apply_pin_pos(hwnd, x, y, w, h);
+        schedule_persist_timer(hwnd);
     }
 }
 
@@ -1046,6 +1358,7 @@ fn set_pin_opacity(hwnd: HWND, alpha: u8) {
     });
     if let Some((a, ct)) = updated {
         sync_window_exstyle(hwnd, a, ct);
+        schedule_persist_timer(hwnd);
     }
 }
 
@@ -1155,16 +1468,30 @@ unsafe extern "system" fn pin_wnd_proc(
             if lparam.0 != 0 {
                 let wp = unsafe { &*(lparam.0 as *const WINDOWPOS) };
                 if (wp.flags & SWP_NOMOVE).0 == 0 {
-                    MANAGER.with(|m| {
+                    let moved = MANAGER.with(|m| {
                         if let Ok(mut mgr) = m.try_borrow_mut() {
                             if let Some(pin) = mgr.pins.get_mut(&(hwnd.0 as isize)) {
-                                pin.x = wp.x;
-                                pin.y = wp.y;
+                                if pin.x != wp.x || pin.y != wp.y {
+                                    pin.x = wp.x;
+                                    pin.y = wp.y;
+                                    return true;
+                                }
                             }
                         }
+                        false
                     });
+                    if moved {
+                        schedule_persist_timer(hwnd);
+                    }
                 }
             }
+        }
+        WM_EXITSIZEMOVE => {
+            unsafe {
+                let _ = KillTimer(Some(hwnd), TIMER_PERSIST);
+            }
+            persist_manifest_now();
+            return LRESULT(0);
         }
         WM_LBUTTONUP => {
             let was_dragging = MANAGER.with(|m| {
@@ -1206,9 +1533,7 @@ unsafe extern "system" fn pin_wnd_proc(
             match action {
                 PinDoubleClickAction::Hide => hide_pin_window(hwnd),
                 PinDoubleClickAction::ResetZoom => reset_pin_view(hwnd),
-                PinDoubleClickAction::Close => unsafe {
-                    let _ = DestroyWindow(hwnd);
-                },
+                PinDoubleClickAction::Close => delete_pin_window(hwnd),
             }
             return LRESULT(0);
         }
@@ -1244,10 +1569,8 @@ unsafe extern "system" fn pin_wnd_proc(
             let vk = resolve_vk(wparam, lparam);
             let ctrl = key_down(VK_CONTROL.0);
             let shift = key_down(VK_SHIFT.0);
-            if vk == VK_ESCAPE.0 {
-                unsafe {
-                    let _ = DestroyWindow(hwnd);
-                }
+            if vk == VK_ESCAPE.0 || vk == VK_DELETE.0 {
+                delete_pin_window(hwnd);
                 return LRESULT(0);
             }
             if ctrl && vk == b'C' as u16 {
@@ -1301,6 +1624,7 @@ unsafe extern "system" fn pin_wnd_proc(
                             SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
                         );
                     }
+                    schedule_persist_timer(hwnd);
                 }
                 return LRESULT(0);
             }
@@ -1320,15 +1644,31 @@ unsafe extern "system" fn pin_wnd_proc(
                 });
                 return LRESULT(0);
             }
+            if wparam.0 == TIMER_PERSIST {
+                unsafe {
+                    let _ = KillTimer(Some(hwnd), TIMER_PERSIST);
+                }
+                persist_manifest_now();
+                return LRESULT(0);
+            }
         }
         WM_DESTROY => {
             unsafe {
                 let _ = KillTimer(Some(hwnd), TIMER_HUD);
+                let _ = KillTimer(Some(hwnd), TIMER_PERSIST);
             }
         }
         WM_NCDESTROY => {
             MANAGER.with(|m| {
-                m.borrow_mut().pins.remove(&(hwnd.0 as isize));
+                let mut mgr = m.borrow_mut();
+                if let Some(pin) = mgr.pins.remove(&(hwnd.0 as isize)) {
+                    if !mgr.shutting_down && !mgr.bulk_deleting && pin.manual_delete {
+                        let manifest = mgr.build_manifest();
+                        let store = mgr.ensure_store();
+                        store.delete_image(image_filename(pin.id));
+                        store.write_manifest(manifest);
+                    }
+                }
             });
             trim_working_set();
         }

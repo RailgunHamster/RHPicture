@@ -1531,7 +1531,7 @@ impl SettingsWindow {
                         DT_LEFT.0 | DT_END_ELLIPSIS.0,
                     ));
                     texts.push((
-                        "贴图上：左键拖动 · 滚轮缩放 · Ctrl+滚轮透明度 · 双击/H 隐藏 · R 旋转 · Esc 关闭".into(),
+                        "贴图上：左键拖动 · 滚轮缩放 · Ctrl+滚轮透明度 · 双击/H 隐藏 · R 旋转 · Esc/Del 删除".into(),
                         RectI::new(tip_card.left + s(16), tip_card.top + s(54), tip_card.right - s(14), tip_card.top + s(75)),
                         p.text_secondary,
                         FontSlot::Small,
@@ -1640,7 +1640,7 @@ impl SettingsWindow {
                         &mut texts,
                         dbl_rect,
                         sf,
-                        &["隐藏省内存", "重置 100%", "直接关闭"],
+                        &["隐藏省内存", "重置 100%", "直接删除"],
                         cfg.pin_double_click.index(),
                         hovered,
                         HitKind::PinDblClkSeg,
@@ -1684,7 +1684,7 @@ impl SettingsWindow {
                     let actions = [
                         (HitKind::HideAllPins, "隐藏全部贴图", false),
                         (HitKind::ShowAllPins, "恢复全部贴图", false),
-                        (HitKind::CloseAllPins, "关闭全部贴图", true),
+                        (HitKind::CloseAllPins, "删除全部贴图", true),
                     ];
                     for (i, (kind, label, danger)) in actions.into_iter().enumerate() {
                         let bx = mg_card.left + s(16) + (i as i32) * (bw + gap);

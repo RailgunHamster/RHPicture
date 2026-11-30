@@ -24,7 +24,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW,
     GetSystemMetrics, MSG, PostMessageW, PostQuitMessage, RegisterClassExW,
     RegisterWindowMessageW, SM_CXSCREEN, SM_CYSCREEN, TranslateMessage, WM_APP, WM_DESTROY,
-    WM_HOTKEY, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_RBUTTONUP, WNDCLASSEXW, WS_OVERLAPPEDWINDOW,
+    WM_ENDSESSION, WM_HOTKEY, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_QUERYENDSESSION, WM_RBUTTONUP,
+    WNDCLASSEXW, WS_OVERLAPPEDWINDOW,
 };
 use windows::core::PCWSTR;
 
@@ -370,7 +371,7 @@ fn show_tray_menu(hwnd: HWND) {
     entries.push(MenuEntry::Action {
         id: MENU_CLOSE_ALL_PINS,
         icon: MenuIcon::Close,
-        label: format!("关闭全部贴图（{}）", pins.len()),
+        label: format!("删除全部贴图（{}）", pins.len()),
         shortcut: String::new(),
         enabled: !pins.is_empty(),
         checked: false,
@@ -445,7 +446,7 @@ fn show_tray_menu(hwnd: HWND) {
 
 fn shutdown_app(hwnd: HWND) {
     settings_ui::close_settings_if_open();
-    pin::close_all_pins();
+    pin::flush_and_detach_for_shutdown();
     unregister_all(hwnd);
     remove_tray_icon(hwnd);
     unsafe {
@@ -500,6 +501,15 @@ unsafe extern "system" fn tray_wnd_proc(
         }
         WM_APP_EXIT_FOR_UPDATE => {
             shutdown_app(hwnd);
+            return LRESULT(0);
+        }
+        WM_QUERYENDSESSION => {
+            return LRESULT(1);
+        }
+        WM_ENDSESSION => {
+            if wparam.0 != 0 {
+                pin::flush_and_detach_for_shutdown();
+            }
             return LRESULT(0);
         }
         WM_DESTROY => {
@@ -568,6 +578,7 @@ pub fn run_app(open_settings_on_start: bool, post_update: bool) -> Result<(), St
 
     add_tray_icon(hwnd, &tray_tooltip(&config));
     let warnings = register_from_config(hwnd, &config);
+    let _ = pin::restore_persisted_pins();
 
     let auto_check = config.update.auto_check_on_start;
     let tip_hk = config.screenshot_hotkey.clone();

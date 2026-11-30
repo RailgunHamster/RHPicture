@@ -6,6 +6,7 @@ pub mod image_ops;
 pub mod overlay;
 #[cfg(windows)]
 pub mod pin;
+pub mod pin_store;
 #[cfg(windows)]
 pub mod popup_menu;
 #[cfg(windows)]
