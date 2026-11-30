@@ -9,6 +9,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 pub const HOTKEY_ID_SCREENSHOT: i32 = 1001;
 pub const HOTKEY_ID_PIN_CLIPBOARD: i32 = 1002;
 pub const HOTKEY_ID_TOGGLE_PINS: i32 = 1003;
+pub const HOTKEY_ID_SCREENSHOT_COPY: i32 = 1004;
+pub const HOTKEY_ID_SCREENSHOT_PIN: i32 = 1005;
+pub const HOTKEY_ID_SCREENSHOT_SAVE: i32 = 1006;
 
 pub const MOD_FLAG_ALT: u32 = 0x0001;
 pub const MOD_FLAG_CTRL: u32 = 0x0002;
@@ -204,6 +207,9 @@ fn to_win32_modifiers(flags: u32) -> HOT_KEY_MODIFIERS {
 pub fn unregister_all(hwnd: HWND) {
     unsafe {
         let _ = UnregisterHotKey(Some(hwnd), HOTKEY_ID_SCREENSHOT);
+        let _ = UnregisterHotKey(Some(hwnd), HOTKEY_ID_SCREENSHOT_COPY);
+        let _ = UnregisterHotKey(Some(hwnd), HOTKEY_ID_SCREENSHOT_PIN);
+        let _ = UnregisterHotKey(Some(hwnd), HOTKEY_ID_SCREENSHOT_SAVE);
         let _ = UnregisterHotKey(Some(hwnd), HOTKEY_ID_PIN_CLIPBOARD);
         let _ = UnregisterHotKey(Some(hwnd), HOTKEY_ID_TOGGLE_PINS);
     }
@@ -214,7 +220,10 @@ pub fn register_from_config(hwnd: HWND, cfg: &crate::config::AppConfig) -> Vec<S
     unregister_all(hwnd);
     let mut warnings = Vec::new();
     let slots = [
-        (HOTKEY_ID_SCREENSHOT, "截图", &cfg.screenshot_hotkey),
+        (HOTKEY_ID_SCREENSHOT, "开始截图", &cfg.screenshot_hotkey),
+        (HOTKEY_ID_SCREENSHOT_COPY, "截图并复制", &cfg.screenshot_copy_hotkey),
+        (HOTKEY_ID_SCREENSHOT_PIN, "截图并贴图", &cfg.screenshot_pin_hotkey),
+        (HOTKEY_ID_SCREENSHOT_SAVE, "截图并保存", &cfg.screenshot_save_hotkey),
         (HOTKEY_ID_PIN_CLIPBOARD, "剪贴板贴图", &cfg.pin_clipboard_hotkey),
         (HOTKEY_ID_TOGGLE_PINS, "隐藏/显示贴图", &cfg.toggle_pins_hotkey),
     ];

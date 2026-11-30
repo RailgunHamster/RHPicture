@@ -249,6 +249,9 @@ pub struct AppConfig {
     pub schema_version: u32,
     pub theme: ThemeMode,
     pub screenshot_hotkey: String,
+    pub screenshot_copy_hotkey: String,
+    pub screenshot_pin_hotkey: String,
+    pub screenshot_save_hotkey: String,
     pub pin_clipboard_hotkey: String,
     pub toggle_pins_hotkey: String,
     pub auto_start: bool,
@@ -268,6 +271,9 @@ impl Default for AppConfig {
             schema_version: 1,
             theme: ThemeMode::Light,
             screenshot_hotkey: "F1".into(),
+            screenshot_copy_hotkey: String::new(),
+            screenshot_pin_hotkey: String::new(),
+            screenshot_save_hotkey: String::new(),
             pin_clipboard_hotkey: "F3".into(),
             toggle_pins_hotkey: "Shift+F3".into(),
             auto_start: false,
@@ -373,6 +379,9 @@ mod tests {
 
         let mut cfg = AppConfig::default();
         cfg.screenshot_hotkey = "Ctrl+Alt+A".into();
+        cfg.screenshot_copy_hotkey = "Alt+C".into();
+        cfg.screenshot_pin_hotkey = "Alt+T".into();
+        cfg.screenshot_save_hotkey = "Alt+S".into();
         cfg.update.preferred_source = UpdateProvider::Github;
         cfg.update.cnb_url = "https://cnb.cool/myorg/RHPicture".into();
         cfg.update.github_url = "https://github.com/myorg/RHPicture".into();

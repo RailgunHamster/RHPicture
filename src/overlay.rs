@@ -46,6 +46,45 @@ use windows::core::PCWSTR;
 
 const OVERLAY_CLASS: &str = "RHPictureOverlayClass";
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CaptureMode {
+    /// Standard interactive capture: displays toolbar after selection for adjustments.
+    Interactive,
+    /// Immediate copy: finishes and copies to clipboard on selection mouse-up.
+    QuickCopy,
+    /// Immediate pin: finishes and pins on screen at exact coordinates on selection mouse-up.
+    QuickPin,
+    /// Immediate save: finishes and saves image on selection mouse-up.
+    QuickSave,
+}
+
+impl CaptureMode {
+    fn immediate_action(self) -> Option<ToolbarAction> {
+        match self {
+            CaptureMode::Interactive => None,
+            CaptureMode::QuickCopy => Some(ToolbarAction::Copy),
+            CaptureMode::QuickPin => Some(ToolbarAction::Pin),
+            CaptureMode::QuickSave => Some(ToolbarAction::Save),
+        }
+    }
+
+    fn top_hint_text(self) -> &'static str {
+        match self {
+            CaptureMode::Interactive => "单击选中窗口 · 拖拽自由框选 · 按 C 取色 · 右键 / Esc 退出",
+            CaptureMode::QuickCopy => "截图并复制：框选或单击窗口松手即复制 · 按 C 取色 · 右键 / Esc 退出",
+            CaptureMode::QuickPin => "截图并贴图：框选或单击窗口松手即贴图 · 按 C 取色 · 右键 / Esc 退出",
+            CaptureMode::QuickSave => "截图并保存：框选或单击窗口松手即保存 · 按 C 取色 · 右键 / Esc 退出",
+        }
+    }
+
+    fn top_hint_logical_width(self) -> i32 {
+        match self {
+            CaptureMode::Interactive => 370,
+            CaptureMode::QuickCopy | CaptureMode::QuickPin | CaptureMode::QuickSave => 448,
+        }
+    }
+}
+
 pub enum OverlayOutcome {
     Copy(BgraImage),
     Save(BgraImage),
@@ -108,7 +147,7 @@ struct GpuOverlay {
     handle_ring_brush: ID2D1SolidColorBrush,
     handle_shadow_brush: ID2D1SolidColorBrush,
 
-    top_hint_cache: Option<CachedGpuBitmap<(u32, bool)>>,
+    top_hint_cache: Option<CachedGpuBitmap<(u32, bool, CaptureMode)>>,
     size_badge_cache: Option<CachedGpuBitmap<(i32, i32, u32, bool)>>,
     toolbar_cache: Option<CachedGpuBitmap<(Option<ToolbarAction>, u32, bool)>>,
     magnifier_cache: Option<CachedGpuBitmap<(i32, i32, u32, bool)>>,
@@ -270,6 +309,7 @@ struct OverlayState {
     show_magnifier: bool,
     smart_window_detect: bool,
     dark_theme: bool,
+    capture_mode: CaptureMode,
     dirty: bool,
 
     selection: Option<RectI>,
@@ -318,6 +358,7 @@ pub fn start_screenshot_overlay(
     smart_window_detect: bool,
     show_magnifier: bool,
     dark_theme: bool,
+    capture_mode: CaptureMode,
     on_finish: impl FnOnce(OverlayOutcome) + 'static,
 ) -> Result<(), String> {
     if is_overlay_active() {
@@ -366,6 +407,7 @@ pub fn start_screenshot_overlay(
         show_magnifier,
         smart_window_detect,
         dark_theme,
+        capture_mode,
         dirty: true,
         selection: None,
         hover_rect: None,
@@ -673,7 +715,7 @@ impl OverlayState {
             let mon_info = self.monitor_info_for_point(self.cursor_pos.0, self.cursor_pos.1);
             let dpi = mon_info.dpi;
             let s = |v: i32| scale_dpi(v, dpi);
-            let pill_w = s(370).min(mon_info.rect.width() - s(24));
+            let pill_w = s(self.capture_mode.top_hint_logical_width()).min(mon_info.rect.width() - s(24));
             let pill_h = s(30);
             let shadow = s(10);
             let px = mon_info.rect.left + (mon_info.rect.width() - pill_w) / 2;
@@ -987,7 +1029,7 @@ impl OverlayState {
     }
 
     fn ensure_gpu_top_hint(&mut self, dpi: u32, pill_w: i32, pill_h: i32, shadow: i32) {
-        let key = (dpi, self.dark_theme);
+        let key = (dpi, self.dark_theme, self.capture_mode);
         if self
             .gpu
             .as_ref()
@@ -1029,12 +1071,13 @@ impl OverlayState {
             1.0 * sf,
             border,
         );
+        let hint_text = self.capture_mode.top_hint_text();
         let rt = self.gpu.as_ref().map(|g| g.rt.clone());
         if let Some(rt) = rt {
             if let Some(bmp) = GpuOverlay::upload_widget_bitmap(&rt, &pm, |surf| {
                 self.draw_text_on_dc(
                     surf.dc,
-                    "单击选中窗口 · 拖拽自由框选 · 按 C 取色 · 右键 / Esc 退出",
+                    hint_text,
                     RectI::new(shadow, shadow, shadow + pill_w, shadow + pill_h),
                     txt_col,
                     dpi,
@@ -1754,8 +1797,8 @@ impl OverlayState {
         let s = |v: i32| scale_dpi(v, dpi);
         let sf = dpi as f32 / 96.0;
 
-        let text = "单击选中窗口 · 拖拽自由框选 · 按 C 取色 · 右键 / Esc 退出";
-        let pill_w = s(370).min(mon.width() - s(24));
+        let text = self.capture_mode.top_hint_text();
+        let pill_w = s(self.capture_mode.top_hint_logical_width()).min(mon.width() - s(24));
         let pill_h = s(30);
         let shadow = s(10);
         let px = mon.left + (mon.width() - pill_w) / 2;
@@ -2604,6 +2647,7 @@ unsafe extern "system" fn overlay_wnd_proc(
         WM_LBUTTONUP => {
             let (x, y) = lparam_xy(lparam);
             let mut need_release = false;
+            let mut immediate_action: Option<ToolbarAction> = None;
             ACTIVE_OVERLAY.with(|cell| {
                 let mut borrow = cell.borrow_mut();
                 let Some(s) = borrow.as_mut() else { return };
@@ -2630,14 +2674,22 @@ unsafe extern "system" fn overlay_wnd_proc(
                             s.selection = Some(r);
                         }
                     }
+                    if s.selection.is_some() {
+                        immediate_action = s.capture_mode.immediate_action();
+                    }
                 }
-                s.hovered_button = s.button_at(x, y);
-                s.request_repaint();
+                if immediate_action.is_none() {
+                    s.hovered_button = s.button_at(x, y);
+                    s.request_repaint();
+                }
             });
             if need_release {
                 unsafe {
                     let _ = ReleaseCapture();
                 }
+            }
+            if let Some(action) = immediate_action {
+                finish_with_action(action);
             }
             return LRESULT(0);
         }
@@ -2892,6 +2944,7 @@ mod visual_tests {
             show_magnifier: true,
             smart_window_detect: true,
             dark_theme: false,
+            capture_mode: CaptureMode::Interactive,
             dirty: true,
             selection: Some(RectI::new(380, 220, 1280, 740)),
             hover_rect: None,
@@ -2987,6 +3040,7 @@ mod visual_tests {
             show_magnifier: true,
             smart_window_detect: true,
             dark_theme: false,
+            capture_mode: CaptureMode::Interactive,
             dirty: true,
             selection: Some(RectI::new(400, 300, 1400, 900)),
             hover_rect: None,

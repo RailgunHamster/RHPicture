@@ -434,7 +434,7 @@ pub fn open_settings(
     let class_w = to_wide(SETTINGS_CLASS);
     let title_w = to_wide("RHPicture 设置");
     let logical_w = 760;
-    let logical_h = 590;
+    let logical_h = 646;
     let sx = unsafe { GetSystemMetrics(SM_CXSCREEN) };
     let sy = unsafe { GetSystemMetrics(SM_CYSCREEN) };
 
@@ -1005,11 +1005,7 @@ impl SettingsWindow {
                 self.cancel_recording();
                 {
                     let mut cfg = self.cfg.borrow_mut();
-                    match slot {
-                        0 => cfg.screenshot_hotkey.clear(),
-                        1 => cfg.pin_clipboard_hotkey.clear(),
-                        _ => cfg.toggle_pins_hotkey.clear(),
-                    }
+                    set_hotkey_slot(&mut cfg, slot, String::new());
                 }
                 self.save_config(false);
             }
@@ -1336,41 +1332,45 @@ impl SettingsWindow {
                     // --- Section: Global Hotkeys ---
                     texts.push((
                         "全局快捷键".into(),
-                        RectI::new(content_x + s(2), s(60), content_r, s(78)),
+                        RectI::new(content_x + s(2), s(56), content_r, s(74)),
                         p.text_secondary,
                         FontSlot::Section,
                         DT_LEFT.0,
                     ));
-                    let hk_card = RectI::new(content_x, s(80), content_r, s(224));
+                    let hk_row_h = s(40);
+                    let hk_card = RectI::new(content_x, s(76), content_r, s(76) + hk_row_h * 6);
                     draw_card(&mut pm, hk_card, 11.0 * sf, sf, p.card_bg, &p);
 
                     let hk_rows = [
-                        (0usize, "开始截图", "全局唤起多屏截图选区", cfg.screenshot_hotkey.as_str()),
-                        (1usize, "剪贴板贴图", "将剪贴板图片直接钉到屏幕上", cfg.pin_clipboard_hotkey.as_str()),
-                        (2usize, "隐藏 / 显示全部贴图", "一键切换所有贴图的显示与隐藏", cfg.toggle_pins_hotkey.as_str()),
+                        (0usize, "开始截图", "唤起选区并显示操作工具栏", cfg.screenshot_hotkey.as_str()),
+                        (1usize, "截图并复制", "框选或单击窗口松手即复制，无需确认", cfg.screenshot_copy_hotkey.as_str()),
+                        (2usize, "截图并贴图", "框选或单击窗口松手直接贴图到屏幕", cfg.screenshot_pin_hotkey.as_str()),
+                        (3usize, "截图并保存", "框选或单击窗口松手直接保存图片", cfg.screenshot_save_hotkey.as_str()),
+                        (4usize, "剪贴板贴图", "将剪贴板图片直接钉到屏幕上", cfg.pin_clipboard_hotkey.as_str()),
+                        (5usize, "隐藏 / 显示全部贴图", "一键切换所有贴图的显示与隐藏", cfg.toggle_pins_hotkey.as_str()),
                     ];
                     for (idx, title, desc, val) in hk_rows {
-                        let ry = hk_card.top + (idx as i32) * s(48);
+                        let ry = hk_card.top + (idx as i32) * hk_row_h;
                         if idx > 0 {
                             draw_divider(&mut pm, hk_card.left + s(16), ry, hk_card.right - s(16), sf, &p);
                         }
                         texts.push((
                             title.into(),
-                            RectI::new(hk_card.left + s(16), ry + s(6), hk_card.left + s(260), ry + s(26)),
+                            RectI::new(hk_card.left + s(16), ry + s(4), hk_card.left + s(270), ry + s(21)),
                             p.text_primary,
                             FontSlot::BodyBold,
                             DT_LEFT.0,
                         ));
                         texts.push((
                             desc.into(),
-                            RectI::new(hk_card.left + s(16), ry + s(25), hk_card.left + s(270), ry + s(42)),
+                            RectI::new(hk_card.left + s(16), ry + s(21), hk_card.left + s(295), ry + s(37)),
                             p.text_secondary,
                             FontSlot::Small,
                             DT_LEFT.0,
                         ));
 
-                        let clr_rect = RectI::new(hk_card.right - s(40), ry + s(10), hk_card.right - s(14), ry + s(38));
-                        let key_rect = RectI::new(clr_rect.left - s(142), ry + s(10), clr_rect.left - s(8), ry + s(38));
+                        let clr_rect = RectI::new(hk_card.right - s(40), ry + s(6), hk_card.right - s(14), ry + s(34));
+                        let key_rect = RectI::new(clr_rect.left - s(142), ry + s(6), clr_rect.left - s(8), ry + s(34));
                         hits.push(HitZone { rect: key_rect, kind: HitKind::HotkeyRecord(idx) });
                         hits.push(HitZone { rect: clr_rect, kind: HitKind::HotkeyClear(idx) });
 
@@ -1425,35 +1425,35 @@ impl SettingsWindow {
                     // --- Section: Appearance & General ---
                     texts.push((
                         "外观与常规".into(),
-                        RectI::new(content_x + s(2), s(236), content_r, s(254)),
+                        RectI::new(content_x + s(2), s(328), content_r, s(346)),
                         p.text_secondary,
                         FontSlot::Section,
                         DT_LEFT.0,
                     ));
-                    let gen_card = RectI::new(content_x, s(256), content_r, s(444));
+                    let row_h = s(44);
+                    let gen_card = RectI::new(content_x, s(348), content_r, s(348) + row_h * 4);
                     draw_card(&mut pm, gen_card, 11.0 * sf, sf, p.card_bg, &p);
 
                     // Row 0: Theme Mode (Light / System / Dark)
-                    let row_h = s(47);
                     texts.push((
                         "外观主题".into(),
-                        RectI::new(gen_card.left + s(16), gen_card.top + s(6), gen_card.left + s(210), gen_card.top + s(25)),
+                        RectI::new(gen_card.left + s(16), gen_card.top + s(5), gen_card.left + s(210), gen_card.top + s(23)),
                         p.text_primary,
                         FontSlot::BodyBold,
                         DT_LEFT.0,
                     ));
                     texts.push((
                         "默认浅色，可随 Windows 系统自动切换".into(),
-                        RectI::new(gen_card.left + s(16), gen_card.top + s(24), gen_card.left + s(260), gen_card.top + s(41)),
+                        RectI::new(gen_card.left + s(16), gen_card.top + s(22), gen_card.left + s(260), gen_card.top + s(39)),
                         p.text_secondary,
                         FontSlot::Small,
                         DT_LEFT.0,
                     ));
                     let theme_seg = RectI::new(
                         gen_card.right - s(228),
-                        gen_card.top + s(9),
+                        gen_card.top + s(8),
                         gen_card.right - s(16),
-                        gen_card.top + s(38),
+                        gen_card.top + s(36),
                     );
                     draw_segmented_bar(
                         &mut pm,
@@ -1491,14 +1491,14 @@ impl SettingsWindow {
                         }
                         texts.push((
                             title.into(),
-                            RectI::new(gen_card.left + s(16), ry + s(6), gen_card.right - s(80), ry + s(25)),
+                            RectI::new(gen_card.left + s(16), ry + s(5), gen_card.right - s(80), ry + s(23)),
                             p.text_primary,
                             FontSlot::BodyBold,
                             DT_LEFT.0,
                         ));
                         texts.push((
                             desc.into(),
-                            RectI::new(gen_card.left + s(16), ry + s(24), gen_card.right - s(80), ry + s(41)),
+                            RectI::new(gen_card.left + s(16), ry + s(22), gen_card.right - s(80), ry + s(39)),
                             p.text_secondary,
                             FontSlot::Small,
                             DT_LEFT.0,
@@ -1506,7 +1506,7 @@ impl SettingsWindow {
                         draw_toggle_switch(
                             &mut pm,
                             (gen_card.right - s(58)) as f32,
-                            (ry + s(12)) as f32,
+                            (ry + s(11)) as f32,
                             sf,
                             on,
                             &p,
@@ -1514,32 +1514,32 @@ impl SettingsWindow {
                     }
 
                     // --- Compact Tips Card ---
-                    let tip_card = RectI::new(content_x, s(458), content_r, h - s(16));
+                    let tip_card = RectI::new(content_x, s(536), content_r, h - s(14));
                     draw_card(&mut pm, tip_card, 11.0 * sf, sf, p.card_sub_bg, &p);
                     texts.push((
                         "快捷操作速查".into(),
-                        RectI::new(tip_card.left + s(16), tip_card.top + s(10), tip_card.right - s(16), tip_card.top + s(28)),
+                        RectI::new(tip_card.left + s(16), tip_card.top + s(8), tip_card.right - s(16), tip_card.top + s(24)),
                         p.text_accent,
                         FontSlot::Small,
                         DT_LEFT.0,
                     ));
                     texts.push((
                         "截图时：双击选区 / Enter 复制 · F3 / T 贴图 · Ctrl+S 保存 · 右键重选 · 方向键 1px 微调".into(),
-                        RectI::new(tip_card.left + s(16), tip_card.top + s(32), tip_card.right - s(14), tip_card.top + s(53)),
+                        RectI::new(tip_card.left + s(16), tip_card.top + s(27), tip_card.right - s(14), tip_card.top + s(46)),
                         p.text_secondary,
                         FontSlot::Small,
                         DT_LEFT.0 | DT_END_ELLIPSIS.0,
                     ));
                     texts.push((
                         "贴图上：左键拖动 · 滚轮缩放 · Ctrl+滚轮透明度 · 双击/H 隐藏 · R 旋转 · Esc/Del 删除".into(),
-                        RectI::new(tip_card.left + s(16), tip_card.top + s(54), tip_card.right - s(14), tip_card.top + s(75)),
+                        RectI::new(tip_card.left + s(16), tip_card.top + s(47), tip_card.right - s(14), tip_card.top + s(66)),
                         p.text_secondary,
                         FontSlot::Small,
                         DT_LEFT.0 | DT_END_ELLIPSIS.0,
                     ));
                     texts.push((
-                        "取色器：悬停像素放大镜按 C 复制 #HEX 色值 · 快捷键直接将剪贴板图片贴图".into(),
-                        RectI::new(tip_card.left + s(16), tip_card.top + s(76), tip_card.right - s(14), tip_card.top + s(97)),
+                        "取色器：悬停像素放大镜按 C 复制 #HEX 色值 · 快捷截图松手即执行复制/贴图/保存".into(),
+                        RectI::new(tip_card.left + s(16), tip_card.top + s(67), tip_card.right - s(14), tip_card.top + s(86)),
                         p.text_secondary,
                         FontSlot::Small,
                         DT_LEFT.0 | DT_END_ELLIPSIS.0,
@@ -2432,6 +2432,17 @@ fn draw_nav_icon(pm: &mut Pixmap, idx: usize, x: f32, y: f32, sf: f32, color: Co
     }
 }
 
+fn set_hotkey_slot(cfg: &mut AppConfig, slot: usize, value: String) {
+    match slot {
+        0 => cfg.screenshot_hotkey = value,
+        1 => cfg.screenshot_copy_hotkey = value,
+        2 => cfg.screenshot_pin_hotkey = value,
+        3 => cfg.screenshot_save_hotkey = value,
+        4 => cfg.pin_clipboard_hotkey = value,
+        _ => cfg.toggle_pins_hotkey = value,
+    }
+}
+
 fn lparam_xy(lparam: LPARAM) -> (i32, i32) {
     let x = (lparam.0 & 0xFFFF) as i16 as i32;
     let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
@@ -2632,11 +2643,7 @@ unsafe extern "system" fn settings_wnd_proc(
                             win.recording_slot.set(None);
                             {
                                 let mut cfg = win.cfg.borrow_mut();
-                                match slot {
-                                    0 => cfg.screenshot_hotkey.clear(),
-                                    1 => cfg.pin_clipboard_hotkey.clear(),
-                                    _ => cfg.toggle_pins_hotkey.clear(),
-                                }
+                                set_hotkey_slot(&mut cfg, slot, String::new());
                             }
                             win.save_config(false);
                         }
@@ -2666,11 +2673,7 @@ unsafe extern "system" fn settings_wnd_proc(
                             win.recording_slot.set(None);
                             {
                                 let mut cfg = win.cfg.borrow_mut();
-                                match slot {
-                                    0 => cfg.screenshot_hotkey = formatted.clone(),
-                                    1 => cfg.pin_clipboard_hotkey = formatted.clone(),
-                                    _ => cfg.toggle_pins_hotkey = formatted.clone(),
-                                }
+                                set_hotkey_slot(&mut cfg, slot, formatted.clone());
                             }
                             win.save_config(false);
                         }

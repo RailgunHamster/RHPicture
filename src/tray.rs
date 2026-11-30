@@ -1,10 +1,11 @@
 use crate::config::AppConfig;
 use crate::hotkey::{
-    HOTKEY_ID_PIN_CLIPBOARD, HOTKEY_ID_SCREENSHOT, HOTKEY_ID_TOGGLE_PINS, register_from_config,
-    unregister_all,
+    HOTKEY_ID_PIN_CLIPBOARD, HOTKEY_ID_SCREENSHOT, HOTKEY_ID_SCREENSHOT_COPY,
+    HOTKEY_ID_SCREENSHOT_PIN, HOTKEY_ID_SCREENSHOT_SAVE, HOTKEY_ID_TOGGLE_PINS,
+    register_from_config, unregister_all,
 };
 use crate::image_ops::{BgraImage, clipboard};
-use crate::overlay::{OverlayOutcome, start_screenshot_overlay};
+use crate::overlay::{CaptureMode, OverlayOutcome, start_screenshot_overlay};
 use crate::pin;
 use crate::popup_menu::{MenuEntry, MenuIcon, show_popup_menu};
 use crate::settings_ui::{self, SettingsCallbacks};
@@ -46,6 +47,9 @@ const MENU_CLOSE_ALL_PINS: u32 = 1006;
 const MENU_SETTINGS: u32 = 1007;
 const MENU_CHECK_UPDATE: u32 = 1008;
 const MENU_EXIT: u32 = 1009;
+const MENU_SCREENSHOT_COPY: u32 = 1010;
+const MENU_SCREENSHOT_PIN: u32 = 1011;
+const MENU_SCREENSHOT_SAVE: u32 = 1012;
 const MENU_RESTORE_PIN_BASE: u32 = 2000;
 
 struct AppState {
@@ -160,7 +164,7 @@ fn handle_save_image(owner: HWND, cfg: &AppConfig, img: &BgraImage) {
     }
 }
 
-fn trigger_screenshot() {
+fn trigger_screenshot(mode: CaptureMode) {
     let (hwnd, smart, mag, dark_theme) = APP.with(|cell| {
         let borrow = cell.borrow();
         let Some(app) = borrow.as_ref() else {
@@ -177,7 +181,7 @@ fn trigger_screenshot() {
         return;
     }
 
-    if let Err(err) = start_screenshot_overlay(smart, mag, dark_theme, move |outcome| match outcome {
+    if let Err(err) = start_screenshot_overlay(smart, mag, dark_theme, mode, move |outcome| match outcome {
         OverlayOutcome::Copy(img) => {
             if let Err(e) = clipboard::copy_image(&img) {
                 show_balloon(hwnd, "复制失败", &e, true);
@@ -312,6 +316,33 @@ fn show_tray_menu(hwnd: HWND) {
             danger: false,
         },
         MenuEntry::Action {
+            id: MENU_SCREENSHOT_COPY,
+            icon: MenuIcon::Copy,
+            label: "截图并复制".into(),
+            shortcut: cfg.screenshot_copy_hotkey.clone(),
+            enabled: true,
+            checked: false,
+            danger: false,
+        },
+        MenuEntry::Action {
+            id: MENU_SCREENSHOT_PIN,
+            icon: MenuIcon::Pin,
+            label: "截图并贴图".into(),
+            shortcut: cfg.screenshot_pin_hotkey.clone(),
+            enabled: true,
+            checked: false,
+            danger: false,
+        },
+        MenuEntry::Action {
+            id: MENU_SCREENSHOT_SAVE,
+            icon: MenuIcon::Save,
+            label: "截图并保存".into(),
+            shortcut: cfg.screenshot_save_hotkey.clone(),
+            enabled: true,
+            checked: false,
+            danger: false,
+        },
+        MenuEntry::Action {
             id: MENU_PIN_CLIPBOARD,
             icon: MenuIcon::Pin,
             label: "贴图剪贴板图像".into(),
@@ -416,7 +447,10 @@ fn show_tray_menu(hwnd: HWND) {
     };
 
     match cmd {
-        MENU_SCREENSHOT => trigger_screenshot(),
+        MENU_SCREENSHOT => trigger_screenshot(CaptureMode::Interactive),
+        MENU_SCREENSHOT_COPY => trigger_screenshot(CaptureMode::QuickCopy),
+        MENU_SCREENSHOT_PIN => trigger_screenshot(CaptureMode::QuickPin),
+        MENU_SCREENSHOT_SAVE => trigger_screenshot(CaptureMode::QuickSave),
         MENU_PIN_CLIPBOARD => trigger_pin_from_clipboard(),
         MENU_HIDE_ALL_PINS => pin::hide_all_pins(),
         MENU_SHOW_ALL_PINS => pin::show_all_pins(),
@@ -475,7 +509,10 @@ unsafe extern "system" fn tray_wnd_proc(
     match msg {
         WM_HOTKEY => {
             match wparam.0 as i32 {
-                HOTKEY_ID_SCREENSHOT => trigger_screenshot(),
+                HOTKEY_ID_SCREENSHOT => trigger_screenshot(CaptureMode::Interactive),
+                HOTKEY_ID_SCREENSHOT_COPY => trigger_screenshot(CaptureMode::QuickCopy),
+                HOTKEY_ID_SCREENSHOT_PIN => trigger_screenshot(CaptureMode::QuickPin),
+                HOTKEY_ID_SCREENSHOT_SAVE => trigger_screenshot(CaptureMode::QuickSave),
                 HOTKEY_ID_PIN_CLIPBOARD => trigger_pin_from_clipboard(),
                 HOTKEY_ID_TOGGLE_PINS => pin::toggle_all_pins(),
                 _ => {}
