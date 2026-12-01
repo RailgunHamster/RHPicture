@@ -131,6 +131,7 @@ struct SettingsWindow {
     focused_edit: Cell<Option<usize>>,
     notes_scroll: Cell<i32>,
     notes_max_scroll: Cell<i32>,
+    last_notes_hash: Cell<u64>,
 
     cfg: RefCell<AppConfig>,
     toast: RefCell<(String, ToastTone)>,
@@ -509,6 +510,7 @@ pub fn open_settings(
         focused_edit: Cell::new(None),
         notes_scroll: Cell::new(0),
         notes_max_scroll: Cell::new(0),
+        last_notes_hash: Cell::new(0),
         cfg: RefCell::new(cfg.clone()),
         toast: RefCell::new(("修改后自动保存".into(), ToastTone::Muted)),
         hits: RefCell::new(Vec::new()),
@@ -876,7 +878,15 @@ impl SettingsWindow {
     }
 
     fn sync_update_notes_edit(&self) {
-        self.notes_scroll.set(0);
+        use std::hash::{Hash, Hasher};
+        let snap = self.updater.snapshot();
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        snap.notes.hash(&mut h);
+        snap.available_version.hash(&mut h);
+        let sig = h.finish();
+        if self.last_notes_hash.replace(sig) != sig {
+            self.notes_scroll.set(0);
+        }
     }
 
     fn current_release_notes_text(&self) -> String {
@@ -2035,7 +2045,7 @@ impl SettingsWindow {
                 right: nb.right - text_pad_x - s(8),
                 bottom: 0,
             };
-            unsafe {
+            let (content_h, max_scroll, scroll) = unsafe {
                 let old = SelectObject(
                     surface.dc,
                     windows::Win32::Graphics::Gdi::HGDIOBJ(self.font_small.0.0),
@@ -2078,6 +2088,41 @@ impl SettingsWindow {
                 );
                 let _ = RestoreDC(surface.dc, saved);
                 let _ = SelectObject(surface.dc, old);
+                (content_h, max_scroll, scroll)
+            };
+
+            if max_scroll > 0 && content_h > 0 {
+                let track_top = nb.top + text_pad_y;
+                let track_h = viewport_h.max(8);
+                let thumb_h = ((viewport_h as f64 / content_h as f64) * track_h as f64)
+                    .round()
+                    .max(s(22) as f64) as i32;
+                let thumb_h = thumb_h.min(track_h);
+                let travel = (track_h - thumb_h).max(0);
+                let thumb_top = track_top
+                    + if max_scroll > 0 {
+                        ((scroll as f64 / max_scroll as f64) * travel as f64).round() as i32
+                    } else {
+                        0
+                    };
+                let bar_l = (nb.right - s(4)).clamp(0, surface.width - 1);
+                let bar_r = (nb.right - s(1)).clamp(bar_l + 1, surface.width);
+                let alpha = if p.dark { 96u32 } else { 88u32 };
+                let inv = 255 - alpha;
+                let (mr, mg, mb) = (p.text_muted.0 as u32, p.text_muted.1 as u32, p.text_muted.2 as u32);
+                let sw = surface.width;
+                let sh = surface.height;
+                let px = surface.pixels_mut();
+                for yy in thumb_top.clamp(0, sh)..(thumb_top + thumb_h).clamp(0, sh) {
+                    let row = (yy * sw) as usize;
+                    for xx in bar_l..bar_r {
+                        let idx = (row + xx as usize) * 4;
+                        px[idx] = ((mb * alpha + px[idx] as u32 * inv + 127) / 255).min(255) as u8;
+                        px[idx + 1] = ((mg * alpha + px[idx + 1] as u32 * inv + 127) / 255).min(255) as u8;
+                        px[idx + 2] = ((mr * alpha + px[idx + 2] as u32 * inv + 127) / 255).min(255) as u8;
+                        px[idx + 3] = 255;
+                    }
+                }
             }
         }
 

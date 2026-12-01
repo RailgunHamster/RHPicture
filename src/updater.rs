@@ -425,9 +425,41 @@ fn run_cancellable<T>(
     res
 }
 
+/// Formats up to the 6 newest Full releases' `NotesMarkdown` in descending SemVer order,
+/// deduplicating repeated versions/entries so the newest release notes always appear at the top.
+pub fn format_feed_notes(assets: &[VelopackAsset]) -> String {
+    let mut entries: Vec<(semver::Version, String)> = Vec::new();
+    for asset in assets {
+        if !asset.Type.eq_ignore_ascii_case("Full") {
+            continue;
+        }
+        let body = asset.NotesMarkdown.replace("\r\n", "\n");
+        let trimmed = body.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Ok(ver) = semver::Version::parse(&asset.Version) else {
+            continue;
+        };
+        if entries.iter().any(|(existing, _)| existing == &ver) {
+            continue;
+        }
+        entries.push((ver, trimmed.to_string()));
+    }
+    entries.sort_by(|a, b| b.0.cmp(&a.0));
+    entries
+        .into_iter()
+        .take(6)
+        .map(|(_, body)| body)
+        .collect::<Vec<_>>()
+        .join("\n\n────────────────────────\n\n")
+}
+
 struct SharedState {
     config: UpdateConfig,
     snapshot: UpdateSnapshot,
+    installed_notes: String,
+    feed_notes: String,
     selected_mirror: Option<NormalizedMirror>,
     cancel_token: CancellationToken,
     allow_loopback_http: bool,
@@ -553,10 +585,14 @@ impl Mirrors {
 
             match res {
                 Ok(feed) => {
+                    let formatted_notes = format_feed_notes(&feed.Assets);
                     let mut s = self.shared.lock().unwrap();
                     s.selected_mirror = Some(mirror.clone());
                     s.snapshot.provider = mirror.provider_name().into();
                     s.snapshot.release_page_url = Some(mirror.release_page_url());
+                    if !formatted_notes.is_empty() {
+                        s.feed_notes = formatted_notes;
+                    }
                     s.notify_ui();
                     return Ok(feed);
                 }
@@ -686,9 +722,24 @@ pub struct UpdateService {
 
 impl UpdateService {
     pub fn new(config: UpdateConfig, notify: Option<Arc<dyn Fn() + Send + Sync>>) -> Self {
+        let installed_notes = velopack::locator::auto_locate_app_manifest(
+            velopack::locator::LocationContext::FromCurrentExe,
+        )
+        .ok()
+        .map(|l| {
+            l.get_manifest()
+                .release_notes
+                .replace("\r\n", "\n")
+                .trim()
+                .to_string()
+        })
+        .unwrap_or_default();
+
         let shared = Arc::new(Mutex::new(SharedState {
             config,
             snapshot: UpdateSnapshot::default(),
+            installed_notes,
+            feed_notes: String::new(),
             selected_mirror: None,
             cancel_token: CancellationToken::new(),
             allow_loopback_http: false,
@@ -757,7 +808,15 @@ impl UpdateService {
 
         if let Some(info) = &inner.available {
             s.snapshot.available_version = Some(info.TargetFullRelease.Version.clone());
-            s.snapshot.notes = info.TargetFullRelease.NotesMarkdown.clone();
+            let target_notes = info.TargetFullRelease.NotesMarkdown.replace("\r\n", "\n");
+            let target_notes = target_notes.trim();
+            s.snapshot.notes = if !s.feed_notes.is_empty() {
+                s.feed_notes.clone()
+            } else if !target_notes.is_empty() {
+                target_notes.to_string()
+            } else {
+                s.installed_notes.clone()
+            };
             s.snapshot.full_bytes = info.TargetFullRelease.Size;
             s.snapshot.delta_count = info.DeltasToTarget.len();
             s.snapshot.is_delta = !info.DeltasToTarget.is_empty();
@@ -774,6 +833,23 @@ impl UpdateService {
         } else if let Some(p) = &pending {
             s.snapshot.available_version = Some(p.Version.clone());
             s.snapshot.pending_restart = true;
+            let pending_notes = p.NotesMarkdown.replace("\r\n", "\n");
+            let pending_notes = pending_notes.trim();
+            s.snapshot.notes = if !s.feed_notes.is_empty() {
+                s.feed_notes.clone()
+            } else if !pending_notes.is_empty() {
+                pending_notes.to_string()
+            } else {
+                s.installed_notes.clone()
+            };
+        } else {
+            s.snapshot.available_version = None;
+            s.snapshot.pending_restart = false;
+            s.snapshot.notes = if !s.feed_notes.is_empty() {
+                s.feed_notes.clone()
+            } else {
+                s.installed_notes.clone()
+            };
         }
         s.notify_ui();
     }
@@ -978,9 +1054,18 @@ impl UpdateService {
 
             let mut s = self.shared.lock().unwrap();
             if let Some((ver, asset)) = best {
+                let best_notes = asset.NotesMarkdown.replace("\r\n", "\n");
+                let best_notes = best_notes.trim();
+                let resolved_notes = if !s.feed_notes.is_empty() {
+                    s.feed_notes.clone()
+                } else if !best_notes.is_empty() {
+                    best_notes.to_string()
+                } else {
+                    s.installed_notes.clone()
+                };
                 if ver > current {
                     s.snapshot.available_version = Some(asset.Version.clone());
-                    s.snapshot.notes = asset.NotesMarkdown.clone();
+                    s.snapshot.notes = resolved_notes;
                     s.snapshot.full_bytes = asset.Size;
                     s.snapshot.download_bytes = asset.Size;
                     s.snapshot.is_delta = has_delta;
@@ -991,8 +1076,12 @@ impl UpdateService {
                     );
                     return Ok(());
                 }
+                s.snapshot.notes = resolved_notes;
             }
             s.snapshot.available_version = None;
+            if s.snapshot.notes.is_empty() && !s.installed_notes.is_empty() {
+                s.snapshot.notes = s.installed_notes.clone();
+            }
             s.snapshot.phase = UpdatePhase::Current;
             s.snapshot.status = format!(
                 "当前已是最新版本 v{}（来源：{}，独立运行模式）",
@@ -1348,6 +1437,8 @@ mod tests {
         let shared = Arc::new(Mutex::new(SharedState {
             config: cfg,
             snapshot: UpdateSnapshot::default(),
+            installed_notes: String::new(),
+            feed_notes: String::new(),
             selected_mirror: None,
             cancel_token: CancellationToken::new(),
             allow_loopback_http: true,
@@ -1536,5 +1627,35 @@ mod tests {
         assert!(verify_patched_bundle(&dir, &asset).unwrap().is_none());
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn format_feed_notes_sorts_newest_first_and_deduplicates_assets() {
+        let mk = |ver: &str, ty: &str, notes: &str| VelopackAsset {
+            PackageId: "RHPicture".into(),
+            Version: ver.into(),
+            Type: ty.into(),
+            FileName: format!("RHPicture-{ver}-{}.nupkg", ty.to_ascii_lowercase()),
+            NotesMarkdown: notes.into(),
+            ..Default::default()
+        };
+        let assets = vec![
+            mk("0.1.3", "Full", "## RHPicture v0.1.3\r\n- Oldest"),
+            mk("0.1.3", "Delta", "## RHPicture v0.1.3\r\n- Oldest"),
+            mk("0.1.8", "Full", "## RHPicture v0.1.8\n- Newest"),
+            mk("0.1.8", "Delta", "## RHPicture v0.1.8\n- Newest"),
+            mk("0.1.4", "Full", "   "),
+            mk("0.1.5", "Full", "## RHPicture v0.1.5\n- Middle"),
+            mk("0.1.8", "Full", "## RHPicture v0.1.8\n- Duplicate Full"),
+        ];
+        let formatted = format_feed_notes(&assets);
+        assert!(formatted.starts_with("## RHPicture v0.1.8\n- Newest"));
+        let pos_018 = formatted.find("v0.1.8").unwrap();
+        let pos_015 = formatted.find("v0.1.5").unwrap();
+        let pos_013 = formatted.find("v0.1.3").unwrap();
+        assert!(pos_018 < pos_015 && pos_015 < pos_013);
+        assert_eq!(formatted.matches("v0.1.8").count(), 1);
+        assert_eq!(formatted.matches("v0.1.3").count(), 1);
+        assert!(!formatted.contains("Duplicate Full"));
     }
 }
