@@ -357,6 +357,7 @@ pub fn is_overlay_active() -> bool {
 pub fn start_screenshot_overlay(
     smart_window_detect: bool,
     show_magnifier: bool,
+    capture_cursor: bool,
     dark_theme: bool,
     capture_mode: CaptureMode,
     on_finish: impl FnOnce(OverlayOutcome) + 'static,
@@ -366,7 +367,7 @@ pub fn start_screenshot_overlay(
     }
     ensure_class_registered();
 
-    let capture = capture_virtual_screen(smart_window_detect)?;
+    let capture = capture_virtual_screen(smart_window_detect, capture_cursor)?;
     let width = capture.image.width as i32;
     let height = capture.image.height as i32;
     let origin_x = capture.origin_x;

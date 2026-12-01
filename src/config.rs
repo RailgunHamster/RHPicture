@@ -252,11 +252,14 @@ pub struct AppConfig {
     pub screenshot_copy_hotkey: String,
     pub screenshot_pin_hotkey: String,
     pub screenshot_save_hotkey: String,
+    pub delay_screenshot_hotkey: String,
     pub pin_clipboard_hotkey: String,
     pub toggle_pins_hotkey: String,
     pub auto_start: bool,
     pub smart_window_detect: bool,
     pub show_magnifier: bool,
+    pub capture_cursor: bool,
+    pub delay_seconds: u32,
     pub save_dir: String,
     pub save_format: SaveFormat,
     pub quick_save_no_dialog: bool,
@@ -274,11 +277,14 @@ impl Default for AppConfig {
             screenshot_copy_hotkey: String::new(),
             screenshot_pin_hotkey: String::new(),
             screenshot_save_hotkey: String::new(),
+            delay_screenshot_hotkey: String::new(),
             pin_clipboard_hotkey: "F3".into(),
             toggle_pins_hotkey: "Shift+F3".into(),
             auto_start: false,
             smart_window_detect: true,
             show_magnifier: true,
+            capture_cursor: false,
+            delay_seconds: 3,
             save_dir: default_save_dir().to_string_lossy().into_owned(),
             save_format: SaveFormat::Png,
             quick_save_no_dialog: false,
@@ -363,6 +369,26 @@ impl AppConfig {
             PathBuf::from(trimmed)
         }
     }
+
+    pub fn delay_seconds_index(secs: u32) -> usize {
+        match secs {
+            5 => 1,
+            10 => 2,
+            _ => 0,
+        }
+    }
+
+    pub fn delay_seconds_from_index(idx: usize) -> u32 {
+        match idx {
+            1 => 5,
+            2 => 10,
+            _ => 3,
+        }
+    }
+
+    pub fn effective_delay_seconds(&self) -> u32 {
+        self.delay_seconds.clamp(1, 30)
+    }
 }
 
 #[cfg(test)]
@@ -382,6 +408,9 @@ mod tests {
         cfg.screenshot_copy_hotkey = "Alt+C".into();
         cfg.screenshot_pin_hotkey = "Alt+T".into();
         cfg.screenshot_save_hotkey = "Alt+S".into();
+        cfg.delay_screenshot_hotkey = "Ctrl+Shift+D".into();
+        cfg.capture_cursor = true;
+        cfg.delay_seconds = 5;
         cfg.update.preferred_source = UpdateProvider::Github;
         cfg.update.cnb_url = "https://cnb.cool/myorg/RHPicture".into();
         cfg.update.github_url = "https://github.com/myorg/RHPicture".into();
@@ -445,8 +474,10 @@ mod tests {
             assert_eq!(parsed, mode);
         }
 
-        // Legacy config JSON without "theme" field must default cleanly to Light
+        // Legacy config JSON without "theme" / cursor / delay fields must default cleanly
         let legacy: AppConfig = serde_json::from_str("{}").unwrap();
         assert_eq!(legacy.theme, ThemeMode::Light);
+        assert!(!legacy.capture_cursor);
+        assert_eq!(legacy.delay_seconds, 3);
     }
 }

@@ -1,6 +1,6 @@
 [package]
 name = "rhpicture"
-version = "0.1.7"
+version = "0.1.8"
 edition = "2024"
 description = "Ultra-lightweight, zero-VRAM Rust screenshot and screen-pinning tool for Windows"
 license = "MIT"

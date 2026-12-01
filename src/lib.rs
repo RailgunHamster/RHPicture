@@ -1,5 +1,7 @@
 pub mod capture;
 pub mod config;
+#[cfg(windows)]
+pub mod delay_capture;
 pub mod hotkey;
 pub mod image_ops;
 #[cfg(windows)]

@@ -1,8 +1,9 @@
 use crate::config::AppConfig;
+use crate::delay_capture;
 use crate::hotkey::{
-    HOTKEY_ID_PIN_CLIPBOARD, HOTKEY_ID_SCREENSHOT, HOTKEY_ID_SCREENSHOT_COPY,
-    HOTKEY_ID_SCREENSHOT_PIN, HOTKEY_ID_SCREENSHOT_SAVE, HOTKEY_ID_TOGGLE_PINS,
-    register_from_config, unregister_all,
+    HOTKEY_ID_DELAY_SCREENSHOT, HOTKEY_ID_PIN_CLIPBOARD, HOTKEY_ID_SCREENSHOT,
+    HOTKEY_ID_SCREENSHOT_COPY, HOTKEY_ID_SCREENSHOT_PIN, HOTKEY_ID_SCREENSHOT_SAVE,
+    HOTKEY_ID_TOGGLE_PINS, register_from_config, unregister_all,
 };
 use crate::image_ops::{BgraImage, clipboard};
 use crate::overlay::{CaptureMode, OverlayOutcome, start_screenshot_overlay};
@@ -50,6 +51,7 @@ const MENU_EXIT: u32 = 1009;
 const MENU_SCREENSHOT_COPY: u32 = 1010;
 const MENU_SCREENSHOT_PIN: u32 = 1011;
 const MENU_SCREENSHOT_SAVE: u32 = 1012;
+const MENU_DELAY_SCREENSHOT: u32 = 1013;
 const MENU_RESTORE_PIN_BASE: u32 = 2000;
 
 struct AppState {
@@ -165,15 +167,17 @@ fn handle_save_image(owner: HWND, cfg: &AppConfig, img: &BgraImage) {
 }
 
 fn trigger_screenshot(mode: CaptureMode) {
-    let (hwnd, smart, mag, dark_theme) = APP.with(|cell| {
+    delay_capture::cancel_delayed_capture();
+    let (hwnd, smart, mag, cursor, dark_theme) = APP.with(|cell| {
         let borrow = cell.borrow();
         let Some(app) = borrow.as_ref() else {
-            return (HWND::default(), true, true, false);
+            return (HWND::default(), true, true, false, false);
         };
         (
             app.hwnd,
             app.config.smart_window_detect,
             app.config.show_magnifier,
+            app.config.capture_cursor,
             app.config.theme.is_dark(),
         )
     });
@@ -181,7 +185,13 @@ fn trigger_screenshot(mode: CaptureMode) {
         return;
     }
 
-    if let Err(err) = start_screenshot_overlay(smart, mag, dark_theme, mode, move |outcome| match outcome {
+    if let Err(err) = start_screenshot_overlay(
+        smart,
+        mag,
+        cursor,
+        dark_theme,
+        mode,
+        move |outcome| match outcome {
         OverlayOutcome::Copy(img) => {
             if let Err(e) = clipboard::copy_image(&img) {
                 show_balloon(hwnd, "复制失败", &e, true);
@@ -214,6 +224,22 @@ fn trigger_screenshot(mode: CaptureMode) {
     }) {
         show_balloon(hwnd, "截图失败", &err, true);
     }
+}
+
+fn trigger_delayed_screenshot() {
+    let (secs, dark_theme) = APP.with(|cell| {
+        let borrow = cell.borrow();
+        let Some(app) = borrow.as_ref() else {
+            return (3, false);
+        };
+        (
+            app.config.effective_delay_seconds(),
+            app.config.theme.is_dark(),
+        )
+    });
+    delay_capture::start_delayed_capture(secs, dark_theme, || {
+        trigger_screenshot(CaptureMode::Interactive);
+    });
 }
 
 fn trigger_pin_from_clipboard() {
@@ -343,6 +369,15 @@ fn show_tray_menu(hwnd: HWND) {
             danger: false,
         },
         MenuEntry::Action {
+            id: MENU_DELAY_SCREENSHOT,
+            icon: MenuIcon::Clock,
+            label: format!("延时截图（{} 秒）", cfg.effective_delay_seconds()),
+            shortcut: cfg.delay_screenshot_hotkey.clone(),
+            enabled: true,
+            checked: false,
+            danger: false,
+        },
+        MenuEntry::Action {
             id: MENU_PIN_CLIPBOARD,
             icon: MenuIcon::Pin,
             label: "贴图剪贴板图像".into(),
@@ -451,6 +486,7 @@ fn show_tray_menu(hwnd: HWND) {
         MENU_SCREENSHOT_COPY => trigger_screenshot(CaptureMode::QuickCopy),
         MENU_SCREENSHOT_PIN => trigger_screenshot(CaptureMode::QuickPin),
         MENU_SCREENSHOT_SAVE => trigger_screenshot(CaptureMode::QuickSave),
+        MENU_DELAY_SCREENSHOT => trigger_delayed_screenshot(),
         MENU_PIN_CLIPBOARD => trigger_pin_from_clipboard(),
         MENU_HIDE_ALL_PINS => pin::hide_all_pins(),
         MENU_SHOW_ALL_PINS => pin::show_all_pins(),
@@ -479,6 +515,7 @@ fn show_tray_menu(hwnd: HWND) {
 }
 
 fn shutdown_app(hwnd: HWND) {
+    delay_capture::cancel_delayed_capture();
     settings_ui::close_settings_if_open();
     pin::flush_and_detach_for_shutdown();
     unregister_all(hwnd);
@@ -513,6 +550,7 @@ unsafe extern "system" fn tray_wnd_proc(
                 HOTKEY_ID_SCREENSHOT_COPY => trigger_screenshot(CaptureMode::QuickCopy),
                 HOTKEY_ID_SCREENSHOT_PIN => trigger_screenshot(CaptureMode::QuickPin),
                 HOTKEY_ID_SCREENSHOT_SAVE => trigger_screenshot(CaptureMode::QuickSave),
+                HOTKEY_ID_DELAY_SCREENSHOT => trigger_delayed_screenshot(),
                 HOTKEY_ID_PIN_CLIPBOARD => trigger_pin_from_clipboard(),
                 HOTKEY_ID_TOGGLE_PINS => pin::toggle_all_pins(),
                 _ => {}

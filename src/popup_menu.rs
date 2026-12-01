@@ -56,6 +56,7 @@ pub enum MenuIcon {
     Reset,
     Rotate,
     Opacity,
+    Clock,
 }
 
 #[derive(Clone, Debug)]
@@ -958,6 +959,14 @@ fn draw_menu_icon(pm: &mut Pixmap, icon: MenuIcon, x: f32, y: f32, sf: f32, colo
             pb.cubic_to(9.4, 12.5, 11.4, 11.0, 11.4, 8.8);
             pb.cubic_to(11.4, 6.5, 7.0, 1.8, 7.0, 1.8);
             pb.close();
+        }
+        MenuIcon::Clock => {
+            if let Some(circ) = PathBuilder::from_circle(7.0, 7.0, 5.2) {
+                pb.push_path(&circ);
+            }
+            pb.move_to(7.0, 4.0);
+            pb.line_to(7.0, 7.2);
+            pb.line_to(9.6, 8.6);
         }
     }
     if let Some(path) = pb.finish() {

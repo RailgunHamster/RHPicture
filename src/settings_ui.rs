@@ -75,6 +75,8 @@ enum HitKind {
     ToggleAutoStart,
     ToggleSmartWin,
     ToggleMagnifier,
+    ToggleCaptureCursor,
+    DelaySecondsSeg(usize),
     BrowseSaveDir,
     FormatSeg(usize),
     ToggleQuickSave,
@@ -434,7 +436,7 @@ pub fn open_settings(
     let class_w = to_wide(SETTINGS_CLASS);
     let title_w = to_wide("RHPicture 设置");
     let logical_w = 760;
-    let logical_h = 646;
+    let logical_h = 680;
     let sx = unsafe { GetSystemMetrics(SM_CXSCREEN) };
     let sy = unsafe { GetSystemMetrics(SM_CYSCREEN) };
 
@@ -1026,6 +1028,14 @@ impl SettingsWindow {
                 self.cfg.borrow_mut().show_magnifier ^= true;
                 self.save_config(false);
             }
+            HitKind::ToggleCaptureCursor => {
+                self.cfg.borrow_mut().capture_cursor ^= true;
+                self.save_config(false);
+            }
+            HitKind::DelaySecondsSeg(idx) => {
+                self.cfg.borrow_mut().delay_seconds = AppConfig::delay_seconds_from_index(idx);
+                self.save_config(false);
+            }
             HitKind::BrowseSaveDir => {
                 if let Some(dir) = browse_folder_dialog(Some(self.hwnd)) {
                     let text = dir.to_string_lossy().into_owned();
@@ -1332,13 +1342,13 @@ impl SettingsWindow {
                     // --- Section: Global Hotkeys ---
                     texts.push((
                         "全局快捷键".into(),
-                        RectI::new(content_x + s(2), s(56), content_r, s(74)),
+                        RectI::new(content_x + s(2), s(54), content_r, s(72)),
                         p.text_secondary,
                         FontSlot::Section,
                         DT_LEFT.0,
                     ));
-                    let hk_row_h = s(40);
-                    let hk_card = RectI::new(content_x, s(76), content_r, s(76) + hk_row_h * 6);
+                    let hk_row_h = s(38);
+                    let hk_card = RectI::new(content_x, s(74), content_r, s(74) + hk_row_h * 7);
                     draw_card(&mut pm, hk_card, 11.0 * sf, sf, p.card_bg, &p);
 
                     let hk_rows = [
@@ -1346,8 +1356,9 @@ impl SettingsWindow {
                         (1usize, "截图并复制", "框选或单击窗口松手即复制，无需确认", cfg.screenshot_copy_hotkey.as_str()),
                         (2usize, "截图并贴图", "框选或单击窗口松手直接贴图到屏幕", cfg.screenshot_pin_hotkey.as_str()),
                         (3usize, "截图并保存", "框选或单击窗口松手直接保存图片", cfg.screenshot_save_hotkey.as_str()),
-                        (4usize, "剪贴板贴图", "将剪贴板图片直接钉到屏幕上", cfg.pin_clipboard_hotkey.as_str()),
-                        (5usize, "隐藏 / 显示全部贴图", "一键切换所有贴图的显示与隐藏", cfg.toggle_pins_hotkey.as_str()),
+                        (4usize, "延时截图", "倒计时后静默截屏，完整捕获展开的菜单", cfg.delay_screenshot_hotkey.as_str()),
+                        (5usize, "剪贴板贴图", "将剪贴板图片直接钉到屏幕上", cfg.pin_clipboard_hotkey.as_str()),
+                        (6usize, "隐藏 / 显示全部贴图", "一键切换所有贴图的显示与隐藏", cfg.toggle_pins_hotkey.as_str()),
                     ];
                     for (idx, title, desc, val) in hk_rows {
                         let ry = hk_card.top + (idx as i32) * hk_row_h;
@@ -1356,21 +1367,21 @@ impl SettingsWindow {
                         }
                         texts.push((
                             title.into(),
-                            RectI::new(hk_card.left + s(16), ry + s(4), hk_card.left + s(270), ry + s(21)),
+                            RectI::new(hk_card.left + s(16), ry + s(3), hk_card.left + s(270), ry + s(20)),
                             p.text_primary,
                             FontSlot::BodyBold,
                             DT_LEFT.0,
                         ));
                         texts.push((
                             desc.into(),
-                            RectI::new(hk_card.left + s(16), ry + s(21), hk_card.left + s(295), ry + s(37)),
+                            RectI::new(hk_card.left + s(16), ry + s(19), hk_card.left + s(295), ry + s(35)),
                             p.text_secondary,
                             FontSlot::Small,
                             DT_LEFT.0,
                         ));
 
-                        let clr_rect = RectI::new(hk_card.right - s(40), ry + s(6), hk_card.right - s(14), ry + s(34));
-                        let key_rect = RectI::new(clr_rect.left - s(142), ry + s(6), clr_rect.left - s(8), ry + s(34));
+                        let clr_rect = RectI::new(hk_card.right - s(40), ry + s(5), hk_card.right - s(14), ry + s(33));
+                        let key_rect = RectI::new(clr_rect.left - s(142), ry + s(5), clr_rect.left - s(8), ry + s(33));
                         hits.push(HitZone { rect: key_rect, kind: HitKind::HotkeyRecord(idx) });
                         hits.push(HitZone { rect: clr_rect, kind: HitKind::HotkeyClear(idx) });
 
@@ -1425,13 +1436,13 @@ impl SettingsWindow {
                     // --- Section: Appearance & General ---
                     texts.push((
                         "外观与常规".into(),
-                        RectI::new(content_x + s(2), s(328), content_r, s(346)),
+                        RectI::new(content_x + s(2), s(352), content_r, s(370)),
                         p.text_secondary,
                         FontSlot::Section,
                         DT_LEFT.0,
                     ));
                     let row_h = s(44);
-                    let gen_card = RectI::new(content_x, s(348), content_r, s(348) + row_h * 4);
+                    let gen_card = RectI::new(content_x, s(372), content_r, s(372) + row_h * 4);
                     draw_card(&mut pm, gen_card, 11.0 * sf, sf, p.card_bg, &p);
 
                     // Row 0: Theme Mode (Light / System / Dark)
@@ -1514,7 +1525,7 @@ impl SettingsWindow {
                     }
 
                     // --- Compact Tips Card ---
-                    let tip_card = RectI::new(content_x, s(536), content_r, h - s(14));
+                    let tip_card = RectI::new(content_x, s(560), content_r, h - s(14));
                     draw_card(&mut pm, tip_card, 11.0 * sf, sf, p.card_sub_bg, &p);
                     texts.push((
                         "快捷操作速查".into(),
@@ -1615,25 +1626,86 @@ impl SettingsWindow {
                     ));
                     draw_toggle_switch(&mut pm, (save_card.right - s(58)) as f32, s(225) as f32, sf, cfg.quick_save_no_dialog, &p);
 
-                    // --- Section: Pin Behavior ---
+                    // --- Section: Capture Options (Menus & Cursor) ---
                     texts.push((
-                        "贴图窗口行为".into(),
-                        RectI::new(content_x + s(2), s(276), content_r, s(296)),
+                        "截图捕捉（菜单与指针）".into(),
+                        RectI::new(content_x + s(2), s(272), content_r, s(290)),
                         p.text_secondary,
                         FontSlot::Section,
                         DT_LEFT.0,
                     ));
-                    let pin_card = RectI::new(content_x, s(298), content_r, s(404));
-                    draw_card(&mut pm, pin_card, 11.0 * sf, sf, p.card_bg, &p);
+                    let cap_card = RectI::new(content_x, s(292), content_r, s(392));
+                    draw_card(&mut pm, cap_card, 11.0 * sf, sf, p.card_bg, &p);
 
+                    let cur_row = RectI::new(cap_card.left, s(292), cap_card.right, s(342));
+                    hits.push(HitZone { rect: cur_row, kind: HitKind::ToggleCaptureCursor });
+                    if hovered == Some(HitKind::ToggleCaptureCursor) {
+                        fill_rrect(&mut pm, (cur_row.left + s(4)) as f32, (cur_row.top + s(4)) as f32, (cur_row.width() - s(8)) as f32, (cur_row.height() - s(8)) as f32, 8.0 * sf, p.row_hover);
+                    }
                     texts.push((
-                        "双击贴图动作".into(),
-                        RectI::new(pin_card.left + s(16), s(304), pin_card.left + s(150), s(348)),
+                        "截图包含鼠标指针".into(),
+                        RectI::new(cap_card.left + s(16), s(298), cap_card.right - s(80), s(318)),
                         p.text_primary,
                         FontSlot::BodyBold,
                         DT_LEFT.0,
                     ));
-                    let dbl_rect = RectI::new(pin_card.right - s(276), s(311), pin_card.right - s(16), s(341));
+                    texts.push((
+                        "截取画面时同时保留当前鼠标指针形态".into(),
+                        RectI::new(cap_card.left + s(16), s(317), cap_card.right - s(80), s(335)),
+                        p.text_secondary,
+                        FontSlot::Small,
+                        DT_LEFT.0,
+                    ));
+                    draw_toggle_switch(&mut pm, (cap_card.right - s(58)) as f32, s(305) as f32, sf, cfg.capture_cursor, &p);
+
+                    draw_divider(&mut pm, cap_card.left + s(16), s(342), cap_card.right - s(16), sf, &p);
+                    texts.push((
+                        "延时截图倒计时".into(),
+                        RectI::new(cap_card.left + s(16), s(348), cap_card.right - s(240), s(368)),
+                        p.text_primary,
+                        FontSlot::BodyBold,
+                        DT_LEFT.0,
+                    ));
+                    texts.push((
+                        "捕获右键菜单、下拉菜单与悬停提示（不抢焦点）".into(),
+                        RectI::new(cap_card.left + s(16), s(367), cap_card.right - s(230), s(385)),
+                        p.text_secondary,
+                        FontSlot::Small,
+                        DT_LEFT.0,
+                    ));
+                    let delay_rect = RectI::new(cap_card.right - s(210), s(352), cap_card.right - s(16), s(382));
+                    draw_segmented_bar(
+                        &mut pm,
+                        &mut hits,
+                        &mut texts,
+                        delay_rect,
+                        sf,
+                        &["3 秒", "5 秒", "10 秒"],
+                        AppConfig::delay_seconds_index(cfg.delay_seconds),
+                        hovered,
+                        HitKind::DelaySecondsSeg,
+                        &p,
+                    );
+
+                    // --- Section: Pin Behavior ---
+                    texts.push((
+                        "贴图窗口行为".into(),
+                        RectI::new(content_x + s(2), s(404), content_r, s(422)),
+                        p.text_secondary,
+                        FontSlot::Section,
+                        DT_LEFT.0,
+                    ));
+                    let pin_card = RectI::new(content_x, s(424), content_r, s(528));
+                    draw_card(&mut pm, pin_card, 11.0 * sf, sf, p.card_bg, &p);
+
+                    texts.push((
+                        "双击贴图动作".into(),
+                        RectI::new(pin_card.left + s(16), s(430), pin_card.left + s(150), s(474)),
+                        p.text_primary,
+                        FontSlot::BodyBold,
+                        DT_LEFT.0,
+                    ));
+                    let dbl_rect = RectI::new(pin_card.right - s(276), s(437), pin_card.right - s(16), s(467));
                     draw_segmented_bar(
                         &mut pm,
                         &mut hits,
@@ -1647,37 +1719,37 @@ impl SettingsWindow {
                         &p,
                     );
 
-                    draw_divider(&mut pm, pin_card.left + s(16), s(352), pin_card.right - s(16), sf, &p);
-                    let bd_row = RectI::new(pin_card.left, s(352), pin_card.right, s(404));
+                    draw_divider(&mut pm, pin_card.left + s(16), s(478), pin_card.right - s(16), sf, &p);
+                    let bd_row = RectI::new(pin_card.left, s(478), pin_card.right, s(528));
                     hits.push(HitZone { rect: bd_row, kind: HitKind::TogglePinBorder });
                     if hovered == Some(HitKind::TogglePinBorder) {
                         fill_rrect(&mut pm, (bd_row.left + s(4)) as f32, (bd_row.top + s(4)) as f32, (bd_row.width() - s(8)) as f32, (bd_row.height() - s(8)) as f32, 8.0 * sf, p.row_hover);
                     }
                     texts.push((
                         "贴图细边框保护".into(),
-                        RectI::new(pin_card.left + s(16), s(359), pin_card.right - s(80), s(379)),
+                        RectI::new(pin_card.left + s(16), s(485), pin_card.right - s(80), s(505)),
                         p.text_primary,
                         FontSlot::BodyBold,
                         DT_LEFT.0,
                     ));
                     texts.push((
                         "绘制极细外轮廓，防止白底截图融入浅色窗口".into(),
-                        RectI::new(pin_card.left + s(16), s(378), pin_card.right - s(80), s(396)),
+                        RectI::new(pin_card.left + s(16), s(504), pin_card.right - s(80), s(522)),
                         p.text_secondary,
                         FontSlot::Small,
                         DT_LEFT.0,
                     ));
-                    draw_toggle_switch(&mut pm, (pin_card.right - s(58)) as f32, s(367) as f32, sf, cfg.pin_show_border, &p);
+                    draw_toggle_switch(&mut pm, (pin_card.right - s(58)) as f32, s(493) as f32, sf, cfg.pin_show_border, &p);
 
                     // --- Section: Pin Quick Management ---
                     texts.push((
                         "当前贴图快捷管理".into(),
-                        RectI::new(content_x + s(2), s(420), content_r, s(440)),
+                        RectI::new(content_x + s(2), s(540), content_r, s(558)),
                         p.text_secondary,
                         FontSlot::Section,
                         DT_LEFT.0,
                     ));
-                    let mg_card = RectI::new(content_x, s(442), content_r, s(506));
+                    let mg_card = RectI::new(content_x, s(560), content_r, s(624));
                     draw_card(&mut pm, mg_card, 11.0 * sf, sf, p.card_bg, &p);
                     let gap = s(10);
                     let bw = (mg_card.width() - s(32) - gap * 2) / 3;
@@ -2438,7 +2510,8 @@ fn set_hotkey_slot(cfg: &mut AppConfig, slot: usize, value: String) {
         1 => cfg.screenshot_copy_hotkey = value,
         2 => cfg.screenshot_pin_hotkey = value,
         3 => cfg.screenshot_save_hotkey = value,
-        4 => cfg.pin_clipboard_hotkey = value,
+        4 => cfg.delay_screenshot_hotkey = value,
+        5 => cfg.pin_clipboard_hotkey = value,
         _ => cfg.toggle_pins_hotkey = value,
     }
 }

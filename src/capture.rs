@@ -77,7 +77,52 @@ pub struct ScreenCapture {
 }
 
 #[cfg(windows)]
-pub fn capture_virtual_screen(detect_windows: bool) -> Result<ScreenCapture, String> {
+fn draw_current_cursor_onto_dc(
+    dc: windows::Win32::Graphics::Gdi::HDC,
+    origin_x: i32,
+    origin_y: i32,
+) {
+    use windows::Win32::Graphics::Gdi::{DeleteObject, HGDIOBJ};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CURSOR_SHOWING, CURSORINFO, DI_NORMAL, DrawIconEx, GetCursorInfo, GetIconInfo, HICON,
+        ICONINFO,
+    };
+
+    unsafe {
+        let mut ci = CURSORINFO {
+            cbSize: std::mem::size_of::<CURSORINFO>() as u32,
+            ..Default::default()
+        };
+        if GetCursorInfo(&mut ci).is_err()
+            || (ci.flags.0 & CURSOR_SHOWING.0) == 0
+            || ci.hCursor.is_invalid()
+        {
+            return;
+        }
+        let icon = HICON(ci.hCursor.0);
+        let mut ii = ICONINFO::default();
+        let (hx, hy) = if GetIconInfo(icon, &mut ii).is_ok() {
+            if !ii.hbmMask.is_invalid() {
+                let _ = DeleteObject(HGDIOBJ(ii.hbmMask.0));
+            }
+            if !ii.hbmColor.is_invalid() {
+                let _ = DeleteObject(HGDIOBJ(ii.hbmColor.0));
+            }
+            (ii.xHotspot as i32, ii.yHotspot as i32)
+        } else {
+            (0, 0)
+        };
+        let draw_x = ci.ptScreenPos.x - origin_x - hx;
+        let draw_y = ci.ptScreenPos.y - origin_y - hy;
+        let _ = DrawIconEx(dc, draw_x, draw_y, icon, 0, 0, 0, None, DI_NORMAL);
+    }
+}
+
+#[cfg(windows)]
+pub fn capture_virtual_screen(
+    detect_windows: bool,
+    capture_cursor: bool,
+) -> Result<ScreenCapture, String> {
     use crate::util::DibSurface;
     use windows::Win32::Foundation::{HWND, LPARAM, RECT};
     use windows::Win32::Graphics::Dwm::{
@@ -85,8 +130,8 @@ pub fn capture_virtual_screen(detect_windows: bool) -> Result<ScreenCapture, Str
     };
     use windows::Win32::Graphics::Gdi::{BitBlt, CAPTUREBLT, GetDC, ReleaseDC, SRCCOPY};
     use windows::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GetSystemMetrics, GetWindowLongW, GetWindowRect, GWL_EXSTYLE, IsIconic,
-        IsWindowVisible, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+        EnumWindows, GetClassNameW, GetSystemMetrics, GetWindowLongW, GetWindowRect, GWL_EXSTYLE,
+        IsIconic, IsWindowVisible, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
         SM_YVIRTUALSCREEN, WS_EX_TOOLWINDOW,
     };
     use windows::core::BOOL;
@@ -136,6 +181,10 @@ pub fn capture_virtual_screen(detect_windows: bool) -> Result<ScreenCapture, Str
         let _ = ReleaseDC(None, screen_dc);
         blit_res.map_err(|e| format!("屏幕捕获失败：{e}"))?;
 
+        if capture_cursor {
+            draw_current_cursor_onto_dc(surface.dc, origin_x, origin_y);
+        }
+
         let mut data = surface.pixels_mut().to_vec();
         // Force opaque alpha on captured desktop pixels
         for px in data.chunks_exact_mut(4) {
@@ -165,7 +214,17 @@ pub fn capture_virtual_screen(detect_windows: bool) -> Result<ScreenCapture, Str
                 }
                 let ex_style = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32;
                 if ex_style & WS_EX_TOOLWINDOW.0 != 0 {
-                    return BOOL(1);
+                    // Allow open popup/context menus to be smart-selected when captured
+                    let mut cls = [0u16; 64];
+                    let len = unsafe { GetClassNameW(hwnd, &mut cls) } as usize;
+                    let cls_name = String::from_utf16_lossy(&cls[..len]);
+                    let is_popup_menu = cls_name == "#32768"
+                        || cls_name == "Xaml_WindowedPopupClass"
+                        || cls_name == "PopupHost"
+                        || cls_name == "RHPicturePopupMenuClass";
+                    if !is_popup_menu {
+                        return BOOL(1);
+                    }
                 }
                 let mut cloaked: u32 = 0;
                 if unsafe {
@@ -336,5 +395,25 @@ mod tests {
             assert!(m.dpi >= 96);
             assert!(m.rect.width() > 0 && m.rect.height() > 0);
         }
+    }
+
+    #[test]
+    fn draw_cursor_onto_surface_modifies_pixels() {
+        use crate::util::DibSurface;
+        use windows::Win32::UI::WindowsAndMessaging::{DI_NORMAL, DrawIconEx, HICON, IDC_ARROW, LoadCursorW};
+
+        let mut surface = DibSurface::new(96, 96).expect("allocate 96x96 DibSurface");
+        surface.pixels_mut().fill(255);
+        unsafe {
+            let cur = LoadCursorW(None, IDC_ARROW).expect("load system arrow cursor");
+            DrawIconEx(surface.dc, 16, 16, HICON(cur.0), 0, 0, 0, None, DI_NORMAL)
+                .expect("DrawIconEx cursor");
+        }
+        let touched = surface
+            .pixels_mut()
+            .chunks_exact(4)
+            .filter(|px| px[0] != 255 || px[1] != 255 || px[2] != 255)
+            .count();
+        assert!(touched > 10, "expected cursor outline/body pixels to be drawn onto DIB, got {touched}");
     }
 }
