@@ -6,7 +6,10 @@ use crate::capture::RectI;
 use crate::config::{
     AppConfig, PinDoubleClickAction, ProxyConfig, SaveFormat, ThemeMode, UpdateProvider,
 };
-use crate::hotkey::{HotkeySpec, MOD_FLAG_ALT, MOD_FLAG_CTRL, MOD_FLAG_SHIFT, MOD_FLAG_WIN};
+use crate::hotkey::{
+    HotkeySpec, MOD_FLAG_ALT, MOD_FLAG_CTRL, MOD_FLAG_LCTRL, MOD_FLAG_RCTRL, MOD_FLAG_SHIFT,
+    MOD_FLAG_WIN,
+};
 use crate::pin;
 use crate::update_splash::draw_rhpicture_emblem;
 use crate::updater::{APP_VERSION, UpdatePhase, UpdateService};
@@ -35,7 +38,8 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetFocus, SetFocus, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_BACK,
-    VK_CONTROL, VK_DELETE, VK_ESCAPE, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
+    VK_CONTROL, VK_DELETE, VK_ESCAPE, VK_LCONTROL, VK_LWIN, VK_MENU, VK_RCONTROL, VK_RWIN,
+    VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, EN_CHANGE, EN_KILLFOCUS, EN_SETFOCUS,
@@ -913,7 +917,10 @@ impl SettingsWindow {
         unsafe {
             let _ = SetFocus(Some(self.hwnd));
         }
-        self.set_toast("请直接按下目标组合键（Backspace 清空 / Esc 取消）", ToastTone::Warning);
+        self.set_toast(
+            "请直接按下目标组合键（区分左/右 Ctrl · Backspace 清空 · Esc 取消）",
+            ToastTone::Warning,
+        );
     }
 
     fn cancel_recording(&self) {
@@ -2755,7 +2762,16 @@ unsafe extern "system" fn settings_wnd_proc(
                     });
                     return LRESULT(0);
                 }
-                if vk == VK_BACK.0 as u32 || vk == VK_DELETE.0 as u32 {
+                let lctrl = key_down(VK_LCONTROL.0);
+                let rctrl = key_down(VK_RCONTROL.0);
+                let alt = key_down(VK_MENU.0);
+                let shift = key_down(VK_SHIFT.0);
+                let win_key = key_down(VK_LWIN.0) || key_down(VK_RWIN.0);
+                let any_ctrl = lctrl || rctrl || key_down(VK_CONTROL.0);
+
+                if (vk == VK_BACK.0 as u32 || vk == VK_DELETE.0 as u32)
+                    && !(any_ctrl || alt || shift || win_key)
+                {
                     SETTINGS.with(|cell| {
                         if let Some(win) = cell.borrow().as_ref() {
                             win.recording_slot.set(None);
@@ -2763,7 +2779,9 @@ unsafe extern "system" fn settings_wnd_proc(
                                 let mut cfg = win.cfg.borrow_mut();
                                 set_hotkey_slot(&mut cfg, slot, String::new());
                             }
-                            win.save_config(false);
+                            if !win.save_config(false) {
+                                (win.callbacks.on_suspend_hotkeys)(false);
+                            }
                         }
                     });
                     return LRESULT(0);
@@ -2773,16 +2791,22 @@ unsafe extern "system" fn settings_wnd_proc(
                 }
                 if crate::hotkey::vk_to_key_name(vk).is_some() {
                     let mut mods = 0u32;
-                    if key_down(VK_CONTROL.0) {
+                    if lctrl {
+                        mods |= MOD_FLAG_LCTRL;
+                    }
+                    if rctrl {
+                        mods |= MOD_FLAG_RCTRL;
+                    }
+                    if !lctrl && !rctrl && key_down(VK_CONTROL.0) {
                         mods |= MOD_FLAG_CTRL;
                     }
-                    if key_down(VK_MENU.0) {
+                    if alt {
                         mods |= MOD_FLAG_ALT;
                     }
-                    if key_down(VK_SHIFT.0) {
+                    if shift {
                         mods |= MOD_FLAG_SHIFT;
                     }
-                    if key_down(VK_LWIN.0) || key_down(VK_RWIN.0) {
+                    if win_key {
                         mods |= MOD_FLAG_WIN;
                     }
                     let formatted = HotkeySpec { modifiers: mods, vk }.format();
@@ -2793,7 +2817,9 @@ unsafe extern "system" fn settings_wnd_proc(
                                 let mut cfg = win.cfg.borrow_mut();
                                 set_hotkey_slot(&mut cfg, slot, formatted.clone());
                             }
-                            win.save_config(false);
+                            if !win.save_config(false) {
+                                (win.callbacks.on_suspend_hotkeys)(false);
+                            }
                         }
                     });
                 }

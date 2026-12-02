@@ -702,6 +702,7 @@ pub fn run_app(open_settings_on_start: bool, post_update: bool) -> Result<(), St
         }
     }
 
+    unregister_all(hwnd);
     APP.with(|cell| {
         *cell.borrow_mut() = None;
     });
